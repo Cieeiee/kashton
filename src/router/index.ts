@@ -1,0 +1,27 @@
+import { createRouter, createWebHashHistory } from "vue-router";
+import { Network, Layers3, ListFilter, Cable, ScrollText } from "@lucide/vue";
+import ProxiesView from "@/views/ProxiesView.vue";
+
+export const navigation = [
+  { path: "/proxies", name: "proxies", title: "代理", icon: Network, component: ProxiesView },
+  { path: "/profiles", name: "profiles", title: "订阅", icon: Layers3, component: () => import("@/views/ProfilesView.vue") },
+  { path: "/rules", name: "rules", title: "规则", icon: ListFilter, component: () => import("@/views/RulesView.vue") },
+  { path: "/connections", name: "connections", title: "连接", icon: Cable, component: () => import("@/views/ConnectionsView.vue") },
+  { path: "/logs", name: "logs", title: "日志", icon: ScrollText, component: () => import("@/views/LogsView.vue") },
+];
+
+export const router = createRouter({
+  history: createWebHashHistory(),
+  scrollBehavior: () => ({ top: 0 }),
+  routes: [
+    ...navigation.map(({ path, name, title, component }) => ({ path, name, component, meta: { title } })),
+    {
+      path: "/",
+      redirect: to => {
+        if (to.hash === "#rules" || to.hash === "#proxies") return { path: "/" + to.hash.slice(1), hash: "" };
+        return "/proxies";
+      },
+    },
+    { path: "/:pathMatch(.*)*", redirect: "/proxies" },
+  ],
+});

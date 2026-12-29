@@ -1,0 +1,94 @@
+@import "tailwindcss" source("../");
+@import "tw-animate-css";
+@import "./shell.css";
+@import "./traffic.css";
+@import "./lists.css";
+@import "./activity.css";
+
+:root {
+  color-scheme: light;
+  --radius: 4px;
+  --background: #f1f1ed;
+  --sidebar-bg: #e9ebe6;
+  --foreground: #394342;
+  --card: #fbfbf8;
+  --primary: #546e6a;
+  --primary-foreground: #fbfbf8;
+  --muted: #eceee9;
+  --muted-foreground: #646e6b;
+  --accent: #d7e0da;
+  --accent-foreground: #3f5c55;
+  --destructive: #995f56;
+  --border: #dcded8;
+  --input: #c8cdc6;
+  --green: #567564;
+  --download: #698599;
+  --upload: #b47f6b;
+  --connections: #788d78;
+  --memory: #94849b;
+  --switch-off: #c8cdc7;
+  --switch-on: #617e75;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #252b2b;
+    --sidebar-bg: #292f2e;
+    --foreground: #e0e2da;
+    --card: #303736;
+    --primary: #b0c6bc;
+    --primary-foreground: #25332e;
+    --muted: #3b4240;
+    --muted-foreground: #b0b9b3;
+    --accent: #414f49;
+    --accent-foreground: #dae5dc;
+    --destructive: #d7a195;
+    --border: #424a47;
+    --input: #58635d;
+    --green: #aac6af;
+    --download: #9bb4c6;
+    --upload: #d7a995;
+    --connections: #acbfa2;
+    --memory: #baaec2;
+    --switch-off: #606a65;
+    --switch-on: #88a99b;
+  }
+}
+
+@theme inline {
+  --font-sans: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --radius-sm: calc(var(--radius) - 3px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 2px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--primary);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}
+

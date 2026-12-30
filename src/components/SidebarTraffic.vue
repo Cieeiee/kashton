@@ -1,13 +1,24 @@
 <script setup lang="ts">
+import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldTitle } from "@/components/ui/field";
+import { SidebarMenuButton } from "@/components/ui/sidebar";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { computed, ref } from "vue";
-import { Activity, ArrowDown, ArrowUp, Waypoints, Cpu, Expand, X } from "@lucide/vue";
+import { Activity, ArrowDown, ArrowUp, Waypoints, Cpu, Expand } from "@lucide/vue";
 import { formatRate, speedUnit } from "@/lib/activity";
 import { formatTime } from "@/stores/demo";
 import { useClientStore } from "@/stores/client";
 
 const client = useClientStore();
-const dialog = ref<HTMLDialogElement>();
-const expanded = ref(false);
+const colors = { down: "var(--chart-1)", up: "var(--chart-2)" };
 const minutes = ref(1);
 const cursor = ref<number>();
 
@@ -19,30 +30,30 @@ function samples(step: number) {
 }
 
 const recent = computed(() => samples(1));
-const series = computed(() => minutes.value === 1 ? recent.value : samples(minutes.value));
+const series = computed(() => (minutes.value === 1 ? recent.value : samples(minutes.value)));
 const ceiling = computed(() => {
-  const peak = Math.max(...recent.value.map(p => Math.max(p.down, p.up)), ...series.value.map(p => Math.max(p.down, p.up)));
+  const peak = Math.max(...recent.value.map((p) => Math.max(p.down, p.up)), ...series.value.map((p) => Math.max(p.down, p.up)));
   return client.desktop ? Math.max(1, 2 ** Math.ceil(Math.log2(peak))) : 32;
 });
 const speed = computed(() => recent.value[60]);
 const stats = computed(() => {
   const { down, up } = speed.value;
   return [
-    { title: "下载速度", icon: ArrowDown, value: formatRate(down), unit: speedUnit, color: "down" },
-    { title: "上传速度", icon: ArrowUp, value: formatRate(up), unit: speedUnit, color: "up" },
-    { title: "活跃连接", icon: Waypoints, value: client.connections.length, unit: "", color: "connections" },
-    { title: "内存占用", icon: Cpu, value: client.memory, unit: "MB", color: "memory" },
+    { title: "Download", icon: ArrowDown, value: formatRate(down), unit: speedUnit },
+    { title: "Upload", icon: ArrowUp, value: formatRate(up), unit: speedUnit },
+    { title: "Active connections", icon: Waypoints, value: client.connections.length, unit: "" },
+    { title: "Memory", icon: Cpu, value: client.memory, unit: "MB" },
   ];
 });
 
 const lines = ["down", "up"] as const;
 // Use a shared tangent at each sample. Flatten local extrema to avoid overshooting.
-function curve(data: typeof recent.value, key: typeof lines[number]) {
-  const y = data.map(point => 160 - point[key] * 160 / ceiling.value);
+function curve(data: typeof recent.value, key: (typeof lines)[number]) {
+  const y = data.map((point) => 160 - (point[key] * 160) / ceiling.value);
   const slopes = y.map((value, i) => {
     const left = value - y[i - 1];
     const right = y[i + 1] - value;
-    return left * right > 0 ? 2 * left * right / (left + right) : 0;
+    return left * right > 0 ? (2 * left * right) / (left + right) : 0;
   });
   let path = "M0 " + y[0];
   for (let i = 1; i < y.length; i++) {
@@ -51,95 +62,88 @@ function curve(data: typeof recent.value, key: typeof lines[number]) {
   }
   return path;
 }
-const miniPaths = computed(() => lines.map(key => curve(recent.value, key)));
-const paths = computed(() => minutes.value === 1 ? miniPaths.value : lines.map(key => curve(series.value, key)));
-
-function openDetails() {
-  expanded.value = true;
-  dialog.value?.showModal();
-}
-
-function closeDetails() {
-  expanded.value = false;
-  cursor.value = undefined;
-}
+const miniPaths = computed(() => lines.map((key) => curve(recent.value, key)));
+const paths = computed(() => (minutes.value === 1 ? miniPaths.value : lines.map((key) => curve(series.value, key))));
 
 function inspect(event: PointerEvent) {
-  const area = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  cursor.value = Math.max(0, Math.min(60, Math.round((event.clientX - area.left) * 60 / area.width)));
+  const area = (event.currentTarget as SVGSVGElement).getBoundingClientRect();
+  cursor.value = Math.max(0, Math.min(60, Math.round(((event.clientX - area.left) * 60) / area.width)));
 }
 const point = computed(() => series.value[cursor.value ?? 60]);
 </script>
 
 <template>
-  <button type="button" class="traffic-preview" aria-label="查看流量监控" title="查看流量监控"
-    aria-haspopup="dialog" @click="openDetails">
-    <span class="traffic-title"><Activity :size="16" />流量监控<Expand :size="13" class="ml-auto" /></span>
-    <svg viewBox="0 0 600 160" preserveAspectRatio="none" class="sparkline" aria-hidden="true">
-      <g v-for="(key, i) in lines" :key="key" :class="key">
-        <path :d="miniPaths[i] + ' L600 160 H0 Z'" fill="currentColor" fill-opacity=".1" />
-        <path :d="miniPaths[i]" fill="none" stroke="currentColor" stroke-width="1.4" vector-effect="non-scaling-stroke" />
-      </g>
+  <Dialog @update:open="cursor = undefined">
+    <DialogTrigger as-child>
+      <SidebarMenuButton aria-label="View traffic">
+        <Activity />
+        Traffic
+        <Expand class="ml-auto" />
+      </SidebarMenuButton>
+    </DialogTrigger>
+    <svg viewBox="0 0 600 160" aria-hidden="true" class="w-full">
+      <path
+        v-for="(key, i) in lines"
+        :key="key"
+        :d="miniPaths[i]"
+        fill="none"
+        :stroke="colors[key]"
+        vector-effect="non-scaling-stroke"
+      />
     </svg>
-    <span class="rates">
-      <span><ArrowDown :size="13" class="down" />{{ formatRate(speed.down) }}</span>
-      <span><ArrowUp :size="13" class="up" />{{ formatRate(speed.up) }}</span>
-      <small>{{ speedUnit }}</small>
-    </span>
-  </button>
-
-  <Teleport to="body">
-    <dialog ref="dialog" aria-label="流量监控" class="traffic-dialog" @close="closeDetails">
-      <section v-if="expanded" class="panel traffic">
-        <div class="panel-heading">
-          <h2><Activity />流量监控</h2>
-          <div class="segment ml-auto" role="group" aria-label="流量时间范围">
-            <button v-for="range in [1, 5, 15]" :key="range" :aria-pressed="minutes === range"
-              @click="minutes = range">{{ range }} 分钟</button>
-          </div>
-          <button class="icon-btn" aria-label="关闭流量监控" @click="dialog?.close()"><X :size="17" /></button>
+    <div class="flex items-center justify-between gap-1 text-xs tabular-nums">
+      <ArrowDown :size="14" />
+      {{ formatRate(speed.down) }}
+      <ArrowUp :size="14" />
+      {{ formatRate(speed.up) }} {{ speedUnit }}
+    </div>
+    <DialogContent class="max-h-10/12 overflow-y-auto sm:max-w-2xl">
+      <DialogHeader>
+        <DialogTitle>Traffic</DialogTitle>
+        <DialogDescription>Last {{ minutes }} min of download and upload speeds in {{ speedUnit }}</DialogDescription>
+      </DialogHeader>
+      <Tabs v-model="minutes">
+        <TabsList aria-label="Time range">
+          <TabsTrigger v-for="range in [1, 5, 15]" :key="range" :value="range">{{ range }} min</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <Field v-for="item in stats" :key="item.title">
+          <FieldTitle>
+            <component :is="item.icon" :size="16" />
+            {{ item.title }}
+          </FieldTitle>
+          <FieldDescription>{{ item.value }} {{ item.unit }}</FieldDescription>
+        </Field>
+      </div>
+      <div class="flex gap-3">
+        <div class="flex flex-col justify-between text-xs">
+          <span v-for="tick in [4, 3, 2, 1, 0]" :key="tick">{{ (tick * ceiling) / 4 }}</span>
         </div>
-        <div class="stats">
-          <div v-for="item in stats" :key="item.title" class="metric">
-            <div class="metric-title">
-              <span class="metric-icon" :class="item.color"><component :is="item.icon" :size="16" /></span>
-              {{ item.title }}
-            </div>
-            <div class="reading">{{ item.value }} <span>{{ item.unit }}</span></div>
-          </div>
-        </div>
-        <div class="plot" role="img" :aria-label="`最近 ${minutes} 分钟的下载和上传速度，单位 ${speedUnit}`"
-          @pointermove="inspect" @pointerleave="cursor = undefined" @pointercancel="cursor = undefined">
-          <div v-for="(tick, i) in [4, 3, 2, 1, 0]" :key="tick" class="grid-line" :style="{ top: i * 25 + '%' }">
-            <span>{{ tick * ceiling / 4 }}</span>
-          </div>
-          <svg viewBox="0 0 600 160" preserveAspectRatio="none" class="curves">
-            <g v-for="(key, i) in lines" :key="key" :class="key">
-              <defs>
-                <linearGradient :id="key" x1="0" x2="0" y1="0" y2="1">
-                  <stop offset="0%" stop-color="currentColor" stop-opacity=".18" />
-                  <stop offset="100%" stop-color="currentColor" stop-opacity=".015" />
-                </linearGradient>
-              </defs>
-              <path :d="paths[i] + ' L600 160 H0 Z'" :fill="`url(#${key})`" />
-              <path :d="paths[i]" fill="none" stroke="currentColor" stroke-width="1.8" vector-effect="non-scaling-stroke" />
-            </g>
-          </svg>
-          <div class="x-axis">
-            <span v-for="i in [0, 10, 20, 30, 40, 50, 60]" :key="i">{{ formatTime(series[i].time) }}</span>
-          </div>
-          <div class="probe" :style="{ left: (cursor ?? 60) / 60 * 100 + '%' }">
-            <i v-for="key in lines" :key="key" :class="key" :style="{ bottom: point[key] / ceiling * 100 + '%' }" />
-            <div v-if="cursor !== undefined" class="guide">
-              <div class="tooltip" :class="{ flip: cursor > 30 }">
-                <strong>{{ formatTime(point.time) }}</strong>
-                <div class="down">下载 {{ formatRate(point.down) }} {{ speedUnit }}</div>
-                <div class="up">上传 {{ formatRate(point.up) }} {{ speedUnit }}</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-    </dialog>
-  </Teleport>
+        <svg
+          viewBox="0 0 600 160"
+          class="min-w-0 flex-1"
+          role="img"
+          aria-label="Download and upload speeds"
+          @pointermove="inspect"
+          @pointerleave="cursor = undefined"
+          @pointercancel="cursor = undefined"
+        >
+          <line v-for="y in [0, 40, 80, 120, 160]" :key="y" x1="0" x2="600" :y1="y" :y2="y" stroke="var(--border)" />
+          <path v-for="(key, i) in lines" :key="key" :d="paths[i]" fill="none" :stroke="colors[key]" stroke-width="2" />
+          <line v-if="cursor !== undefined" :x1="cursor * 10" :x2="cursor * 10" y1="0" y2="160" stroke="currentColor" />
+        </svg>
+      </div>
+      <div class="flex justify-between text-xs">
+        <span v-for="i in [0, 30, 60]" :key="i">{{ formatTime(series[i].time) }}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        <Badge variant="secondary">{{ formatTime(point.time) }}</Badge>
+        <Badge v-for="key in lines" :key="key" variant="outline">
+          <Activity :color="colors[key]" />
+          {{ key === "down" ? "Download" : "Upload" }} {{ formatRate(point[key]) }} {{ speedUnit }}
+        </Badge>
+      </div>
+    </DialogContent>
+  </Dialog>
 </template>

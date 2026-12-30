@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mihomo Desktop",
+  "productName": "Kashton",
   "version": "0.1.0",
   "identifier": "com.liupeihang.mihomo.desktop",
   "build": {
@@ -12,7 +12,8 @@
   "app": {
     "windows": [
       {
-        "title": "Mihomo Desktop",
+        "title": "Kashton",
+        "visible": false,
         "width": 1080,
         "height": 720,
         "minWidth": 760,

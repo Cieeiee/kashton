@@ -1,13 +1,15 @@
 import { createRouter, createWebHashHistory } from "vue-router";
-import { Network, Layers3, ListFilter, Cable, ScrollText } from "@lucide/vue";
+import { Network, Layers3, ListFilter, Cable, ScrollText, Settings, Wrench } from "@lucide/vue";
 import ProxiesView from "@/views/ProxiesView.vue";
 
 export const navigation = [
-  { path: "/proxies", name: "proxies", title: "代理", icon: Network, component: ProxiesView },
-  { path: "/profiles", name: "profiles", title: "订阅", icon: Layers3, component: () => import("@/views/ProfilesView.vue") },
-  { path: "/rules", name: "rules", title: "规则", icon: ListFilter, component: () => import("@/views/RulesView.vue") },
-  { path: "/connections", name: "connections", title: "连接", icon: Cable, component: () => import("@/views/ConnectionsView.vue") },
-  { path: "/logs", name: "logs", title: "日志", icon: ScrollText, component: () => import("@/views/LogsView.vue") },
+  { path: "/proxies", name: "proxies", title: "Proxies", icon: Network, component: ProxiesView },
+  { path: "/profiles", name: "profiles", title: "Subscriptions", icon: Layers3, component: () => import("@/views/ProfilesView.vue") },
+  { path: "/rules", name: "rules", title: "Rules", icon: ListFilter, component: () => import("@/views/RulesView.vue") },
+  { path: "/connections", name: "connections", title: "Connections", icon: Cable, component: () => import("@/views/ConnectionsView.vue") },
+  { path: "/logs", name: "logs", title: "Logs", icon: ScrollText, component: () => import("@/views/LogsView.vue") },
+  { path: "/tools", name: "tools", title: "Tools", icon: Wrench, component: () => import("@/views/ToolsView.vue") },
+  { path: "/settings", name: "settings", title: "Settings", icon: Settings, component: () => import("@/views/SettingsView.vue") },
 ];
 
 export const router = createRouter({

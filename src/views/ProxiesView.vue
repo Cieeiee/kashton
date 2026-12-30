@@ -1,29 +1,77 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { Search } from "@lucide/vue";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { computed, ref, watch } from "vue";
+import PolicyGroups from "@/components/PolicyGroups.vue";
 import NodeList from "@/components/NodeList.vue";
 import { modes } from "@/stores/demo";
 import { useClientStore } from "@/stores/client";
 
 const client = useClientStore();
 const search = ref("");
+const grouped = ref(false);
+const showGroups = computed(() => grouped.value && client.groups.length > 0);
+watch([showGroups, () => client.activeProfile?.id], () => {
+  search.value = "";
+});
 </script>
 
 <template>
-  <section aria-label="代理节点">
-    <div class="list-toolbar">
-      <div class="segment" role="group" aria-label="代理模式">
-        <button v-for="mode in modes" :key="mode" :aria-pressed="client.mode === mode"
-          :disabled="client.busy || (client.desktop && !client.running)" @click="client.setMode(mode)">{{ mode }}</button>
-      </div>
-      <label class="list-search">
-        <Search :size="15" />
-        <input v-model="search" type="search" aria-label="搜索节点" placeholder="搜索节点或协议" />
-      </label>
+  <section aria-label="Proxy nodes" class="grid min-w-0 grid-cols-1 gap-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <Tabs
+        :model-value="client.mode"
+        activation-mode="manual"
+        @update:model-value="client.setMode($event as (typeof modes)[number])"
+      >
+        <TabsList aria-label="Proxy mode">
+          <TabsTrigger
+            v-for="mode in modes"
+            :key="mode"
+            :value="mode"
+            :disabled="client.busy || (client.desktop && !client.running)"
+          >
+            {{ mode }}
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+      <Input
+        v-model="search"
+        type="search"
+        class="max-w-xs"
+        :aria-label="showGroups ? 'Search groups' : 'Search nodes'"
+        :placeholder="showGroups ? 'Group or member name' : 'Node or protocol'"
+      />
     </div>
-    <p v-if="client.direct" class="mb-3 text-sm text-muted-foreground">当前为直连模式，选择节点后将切换到规则模式。</p>
-    <p v-if="client.desktop && !client.running" class="panel empty-list">{{ client.busy ? "正在启动 Mihomo…" : "内核已停止" }}</p>
+    <Tabs
+      v-if="client.groups.length"
+      :model-value="showGroups ? 'groups' : 'nodes'"
+      @update:model-value="grouped = $event === 'groups'"
+    >
+      <TabsList aria-label="Proxy view">
+        <TabsTrigger value="nodes">All nodes · {{ client.nodes.length }}</TabsTrigger>
+        <TabsTrigger value="groups">Groups · {{ client.groups.length }}</TabsTrigger>
+      </TabsList>
+    </Tabs>
+    <Alert v-if="client.features.automatic || client.direct">
+      <AlertDescription v-if="client.features.automatic">
+        AUTO is selecting the route.
+        <Button as-child variant="link"><RouterLink to="/tools?tab=groups">Manage groups or switch to manual</RouterLink></Button>
+      </AlertDescription>
+      <AlertDescription v-else>Direct mode is on. Selecting a node switches to rule mode.</AlertDescription>
+    </Alert>
+    <Alert v-if="client.desktop && !client.running">
+      <AlertDescription>{{ client.busy ? "Starting Mihomo…" : "Core stopped" }}</AlertDescription>
+    </Alert>
+    <PolicyGroups v-else-if="showGroups" :key="client.activeProfile?.id" :search="search" />
     <NodeList v-else-if="client.activeProfile" :search="search" />
-    <p v-else class="panel empty-list">{{ client.desktop ? "当前仅支持直连，" : "暂无可用节点，" }}<RouterLink class="underline" to="/profiles">添加订阅</RouterLink></p>
+    <Alert v-else>
+      <AlertDescription>
+        {{ client.desktop ? "Only direct connections are available" : "No nodes available" }}
+        <Button variant="link" as-child><RouterLink to="/profiles">Add subscription</RouterLink></Button>
+      </AlertDescription>
+    </Alert>
   </section>
 </template>

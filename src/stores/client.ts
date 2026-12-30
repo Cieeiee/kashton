@@ -1,23 +1,47 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { defineStore } from "pinia";
 import { computed, onScopeDispose, ref, shallowRef } from "vue";
-import { formatTime, nowSeconds, useDemoStore, type Mode, type Profile } from "./demo";
+import { tunDefaults, type TunSettings, type TunStatus } from "@/lib/tun";
+import { useNodeHealth } from "./health";
+import { formatTime, nowSeconds, useDemoStore, type Mode, type Profile, type PolicyGroup } from "./demo";
+import { defaults, sameSettings, type Settings } from "@/lib/settings";
 import type { LogEntry, LogLevel } from "@/lib/activity";
 
-const modes = { 规则: "rule", 全局: "global", 直连: "direct" } as const;
+const modes = { Rule: "rule", Global: "global", Direct: "direct" } as const;
 type Source = Pick<Profile, "id" | "name" | "url">;
+export interface Features { dns: boolean; automatic: boolean; directDomains: string }
+interface Status {
+  recovery: { pending: boolean; warning: string | null; reaped: number };
+  tun: TunStatus;
+  features: Features;
+  ws: boolean;
+  custom: boolean;
+  settings: Settings;
+  running: boolean;
+  systemProxy: boolean;
+  proxySupported: boolean;
+  active?: number | null;
+  profiles?: Source[];
+}
 interface State {
+  status?: Status;
   version: string;
-  port: number;
   mode: string;
   active: number | null;
   selected: string;
+  groups: PolicyGroup[];
   profiles: (Source & {
+    providerCount: number;
+    ruleProviderNames: string[];
+    subRules: Record<string, string[]>;
+    groupCount: number;
+    ruleCount: number;
     updatedAt: string;
-    nodes: { name: string; protocol: string; latency: number | null }[];
+    nodes: { name: string; provider: string; protocol: string; latency: number | null }[];
     usage?: { Upload: number; Download: number; Total: number; Expire: number };
   })[];
-  rules: { type: string; payload: string; proxy: string }[];
+  rules: { index: number; type: string; payload: string; proxy: string; extra?: { disabled: boolean; hitCount: number } }[];
 }
 interface Counters { download: number; upload: number }
 interface Session extends Counters {
@@ -31,7 +55,10 @@ interface Session extends Counters {
   };
 }
 interface Sample {
-  logs: string[];
+  proxyWarning: string | null;
+  logs: { message: string; level: LogLevel; time: string }[];
+  rates?: { down: number; up: number } | null;
+  memory?: { inuse: number } | null;
   traffic: { downloadTotal: number; uploadTotal: number; memory: number; connections: Session[] | null };
 }
 
@@ -39,7 +66,7 @@ function connection(item: Session, before: Counters | undefined, seconds: number
   const m = item.metadata;
   return {
     id: item.id, host: m.host || m.destinationIP || "—", port: Number(m.destinationPort),
-    protocol: m.network.toUpperCase(), process: m.process || "未知进程",
+    protocol: m.network.toUpperCase(), process: m.process || "Unknown process",
     source: m.sourceIP + ":" + m.sourcePort, rule: item.rule || "—",
     outbound: item.chains?.[0] || "—", startedAt: Math.floor(Date.parse(item.start) / 1000),
     ...rates(item, before, seconds),
@@ -56,18 +83,34 @@ function rates(current: Counters, before: Counters | undefined, seconds: number)
 
 const useKernelStore = defineStore("mihomo", () => {
   const running = ref(false);
+  const ws = ref(false);
+  const custom = ref(false);
+  const features = shallowRef<Features>({ dns: false, automatic: false, directDomains: "" });
   const busy = ref(false);
+  const recovery = shallowRef<Status["recovery"]>({ pending: false, warning: null, reaped: 0 });
+  const tunState = shallowRef<TunStatus>({
+    platform: "", supported: false, enabled: false, elevated: false, device: null, outbound: null, settings: { ...tunDefaults },
+  });
+  const tun = computed(() => tunState.value.enabled);
+  const authorizing = ref(false);
+  const systemProxy = ref(false);
+  const proxyWarning = ref("");
+  const proxySupported = ref(false);
   const error = ref("");
   const version = ref("");
-  const port = ref(0);
-  const mode = ref<Mode>("规则");
+  const settings = shallowRef<Settings>({ ...defaults });
+  const port = computed(() => settings.value.mixedPort);
+  const mode = ref<Mode>("Rule");
+  const groups = shallowRef<PolicyGroup[]>([]);
   const profiles = shallowRef<Profile[]>([]);
   const active = ref<number | null>(null);
   const activeProfile = computed(() => profiles.value.find(p => p.id === active.value));
   const nodes = computed(() => running.value ? activeProfile.value?.nodes ?? [] : []);
+  const health = useNodeHealth(activeProfile, running, busy, (id, node) =>
+    invoke("test_node", { id, name: node.name }));
   const selected = computed(() => activeProfile.value?.selected ?? -1);
-  const direct = computed(() => mode.value === "直连");
-  const rules = shallowRef<{ type: string; match: string; policy: string }[]>([]);
+  const direct = computed(() => mode.value === "Direct");
+  const rules = shallowRef<{ index: number; type: string; match: string; policy: string; disabled: boolean; hits: number }[]>([]);
   const now = ref(nowSeconds());
   const memory = ref("—");
   const connections = shallowRef<ReturnType<typeof connection>[]>([]);
@@ -80,33 +123,34 @@ const useKernelStore = defineStore("mihomo", () => {
   let polling: Promise<void> | undefined;
   let missedSamples = 0;
 
-  function record(message: string, level: LogLevel = "info", source = "客户端", time = formatTime(nowSeconds())) {
+  function record(message: string, level: LogLevel = "info", source = "Client", time = formatTime(nowSeconds())) {
     logs.value = [{ id: ++logId, message, level, time, source }, ...logs.value.slice(0, 499)];
   }
 
   function apply(state: State) {
     version.value = state.version;
-    port.value = state.port;
-    mode.value = (Object.keys(modes) as Mode[]).find(key => modes[key] === state.mode) ?? "规则";
+    groups.value = state.groups;
+    mode.value = (Object.keys(modes) as Mode[]).find(key => modes[key] === state.mode) ?? "Rule";
     active.value = state.active;
     profiles.value = state.profiles.map(p => {
       const usage = p.usage;
       const gb = (value: number) => Math.round(value / 1e7) / 100;
       return {
         ...p, updatedAt: Date.parse(p.updatedAt), icon: "link",
-        nodes: p.nodes.map(n => ({ ...n, latency: n.latency ?? 0, country: "" })),
+        nodes: p.nodes.map(n => ({ ...n, country: "" })),
         selected: p.nodes.findIndex(node => node.name === state.selected),
         quota: usage?.Total ? { used: gb(usage.Download + usage.Upload), total: gb(usage.Total) } : undefined,
         expiresAt: usage?.Expire ? usage.Expire * 1000 : undefined,
       };
     });
-    rules.value = state.rules.map(r => ({ type: r.type, match: r.payload || "其余流量", policy: r.proxy }));
+    rules.value = state.rules.map((r, index) => ({ index: r.index ?? index, disabled: !!r.extra?.disabled, hits: r.extra?.hitCount ?? 0, type: r.type, match: r.payload || "All other traffic", policy: r.proxy }));
     running.value = true;
   }
 
   function reset() {
     running.value = false;
     rules.value = [];
+    groups.value = [];
     connections.value = [];
     totals = undefined;
     missedSamples = 0;
@@ -116,9 +160,34 @@ const useKernelStore = defineStore("mihomo", () => {
     now.value = nowSeconds();
   }
 
+  function applyStatus(status: Status) {
+    if (!sameSettings(status.settings, settings.value)) settings.value = status.settings;
+    recovery.value = status.recovery;
+    tunState.value = status.tun;
+    ws.value = status.ws;
+    custom.value = status.custom;
+    features.value = status.features;
+    systemProxy.value = status.systemProxy;
+    if (!status.systemProxy) proxyWarning.value = "";
+    proxySupported.value = status.proxySupported;
+    if (!status.running) {
+      reset();
+      active.value = status.active ?? null;
+      profiles.value = (status.profiles ?? []).map(p => ({
+        ...p, icon: "link", nodes: [], updatedAt: 0, selected: -1,
+      }));
+    }
+  }
+
+  async function syncStatus() {
+    const status = await invoke<Status>("mihomo", { action: { kind: "status" } });
+    applyStatus(status);
+  }
+
   async function poll() {
     try {
-      const { traffic, logs: lines } = await invoke<Sample>("mihomo", { action: { kind: "poll" } });
+      const { traffic, rates: speed, memory: usage, logs: lines, proxyWarning: warning } = await invoke<Sample>("mihomo", { action: { kind: "poll" } });
+      proxyWarning.value = warning ?? "";
       if (missedSamples) error.value = "";
       missedSamples = 0;
       const stamp = performance.now();
@@ -126,49 +195,79 @@ const useKernelStore = defineStore("mihomo", () => {
       last = stamp;
       const tick = nowSeconds();
       const current = { download: traffic.downloadTotal, upload: traffic.uploadTotal };
-      history.set(tick, rates(current, totals, elapsed));
+      history.set(tick, speed ? { down: speed.down / 1e6, up: speed.up / 1e6 } : rates(current, totals, elapsed));
       for (const time of history.keys()) if (time < tick - 900) history.delete(time);
       totals = current;
       const sessions = traffic.connections ?? [];
       connections.value = sessions.map(s => connection(s, previous.get(s.id), elapsed));
       previous = new Map(sessions.map(s => [s.id, s]));
       now.value = tick;
-      memory.value = traffic.memory ? (traffic.memory / 1e6).toFixed(1) : "—";
-      for (const line of lines) {
-        const match = line.match(/time="[^T]+T(\d\d:\d\d:\d\d).*?" level=(\w+) msg="(.*)"$/);
-        const level = match?.[2] ?? "info";
-        record(match?.[3] ?? line, level === "warning" ? "warn" : level === "info" || level === "debug" ? "info" : "error", "Mihomo", match?.[1]);
-      }
+      const bytes = usage?.inuse || traffic.memory;
+      memory.value = bytes ? (bytes / 1e6).toFixed(1) : "—";
+      for (const line of lines) record(line.message, line.level, "Mihomo", line.time);
     } catch (reason) {
       error.value = String(reason);
       record(error.value, "error");
-      if (++missedSamples < 3) return;
-      await invoke("mihomo", { action: { kind: "stop" } }).catch(() => {});
-      reset();
+      await syncStatus().catch(() => {});
+      if (!running.value || ++missedSamples < 3) return;
+      try {
+        const result = await invoke<{ status: Status }>("mihomo", { action: { kind: "stop" } });
+        applyStatus(result.status);
+      } catch (reason) {
+        error.value = String(reason);
+        await syncStatus().catch(() => {});
+      }
+    }
+  }
+
+  // Native actions may finish while a command is in flight. Coalesce events
+  // and fetch the committed snapshot without accidentally starting a stopped core.
+  let trayUpdate: string | null | undefined;
+  async function refreshFromTray() {
+    if (busy.value || trayUpdate === undefined) return;
+    const failure = trayUpdate;
+    trayUpdate = undefined;
+    await command("snapshot");
+    if (failure) {
+      error.value = failure;
+      record(failure, "error");
+    } else {
+      record("Tray action synced");
     }
   }
 
   async function command(kind: string, args: Record<string, unknown> = {}) {
     if (busy.value) return false;
+    if (["stop", "repairNetwork", "configure", "refresh", "restart", "restoreBundled", "upgrade", "features"].includes(kind)) health.cancel();
     busy.value = true;
+    authorizing.value = kind === "tun" && !!args.enabled;
     error.value = "";
     try {
       await polling;
-      const state = await invoke<State | null>("mihomo", { action: { kind, ...args } });
-      if (kind === "stop") {
-        reset();
-        record("已停止 Mihomo");
-      } else if (state) {
-        apply(state);
-        if (kind === "start") record("已启动 Mihomo " + state.version);
-      }
+      const state = kind === "initialize"
+        ? await invoke<State | { status: Status }>("initialize")
+        : await invoke<State | { status: Status } | null>("mihomo", { action: { kind, ...args } });
+      if (kind === "refresh" && (args.id === null || args.id === active.value)) health.reset();
+      if (["restart", "restoreBundled", "upgrade"].includes(kind)) { reset(); health.reset(); }
+      if (state?.status) applyStatus(state.status);
+      if (state && "version" in state) apply(state);
+      if (kind === "settings") record("Core settings saved");
+      if (kind === "repairNetwork") record("Network repaired. Core stopped.");
+      if (kind === "stop") record("Mihomo stopped");
+      if ((kind === "start" || kind === "initialize") && running.value) record("Started Mihomo " + version.value);
+      if (kind === "tun") record(tun.value ? "TUN enabled · " + tunState.value.device : "TUN disabled");
+      if (kind === "tunSettings") record("Virtual adapter settings saved");
+      if (kind === "systemProxy") record(systemProxy.value ? "System proxy enabled" : "System proxy disabled");
       return true;
     } catch (reason) {
       error.value = String(reason);
       record(error.value, "error");
+      await syncStatus().catch(() => {});
       return false;
     } finally {
+      authorizing.value = false;
       busy.value = false;
+      if (trayUpdate !== undefined) void refreshFromTray();
     }
   }
 
@@ -176,7 +275,14 @@ const useKernelStore = defineStore("mihomo", () => {
     if (running.value && !busy.value && !polling) polling = poll().finally(() => { polling = undefined; });
   }, 1000);
   onScopeDispose(() => window.clearInterval(timer));
-  void command("start");
+  const trayListener = listen<string | null>("tray-update", event => {
+    trayUpdate = event.payload;
+    void refreshFromTray();
+  }).catch(() => {
+    record("Unable to monitor the tray. Reopen Kashton.", "warn");
+  });
+  onScopeDispose(() => { void trayListener.then(unlisten => unlisten?.()); });
+  void command("initialize");
 
   function configure(list: Source[], id: number | null) {
     return command("configure", { profiles: list.map(({ id, name, url }) => ({ id, name, url })), active: id });
@@ -184,9 +290,24 @@ const useKernelStore = defineStore("mihomo", () => {
 
   return {
     desktop: true as const, running, busy, error, version, port, mode, direct, nodes, selected, profiles, activeProfile,
+    ws, custom, features,
+    transport: (ws: boolean) => command("transport", { ws }),
+    maintenance: (kind: "restart" | "restoreBundled" | "upgrade", alpha: boolean, force: boolean) => command(kind, { alpha, force }),
+    configureFeatures: (changes: Partial<Features>) => command("features", { features: { ...features.value, ...changes } }),
+    disableRule: (index: number, disabled: boolean) => command("disableRule", { index, disabled }),
+    reload: () => command("start"),
+    disconnectAll: () => command("disconnectAll"),
     rules, now, memory, connections, logs, clearLogs: () => { logs.value = []; },
     trafficAt: (time: number) => running.value && history.get(time) || { down: 0, up: 0 },
+    systemProxy, proxySupported, proxyWarning, health, settings, tunState, tun, authorizing, recovery,
+    repairNetwork: () => command("repairNetwork"),
+    saveTun: (settings: TunSettings) => command("tunSettings", { settings }),
+    saveSettings: (value: Settings) => command("settings", { settings: value }),
+    toggleProxy: (key: "systemProxy" | "tun") =>
+      command(key, { enabled: key === "tun" ? !tun.value : !systemProxy.value }),
     toggleRunning: () => command(running.value ? "stop" : "start"),
+    groups,
+    selectGroup: (group: string, member: string) => command("selectGroup", { id: active.value, group, member }),
     selectNode: (index: number) => command("select", { name: nodes.value[index].name }),
     setMode: (value: Mode) => command("mode", { mode: modes[value] }),
     disconnect: (ids: string[]) => command("disconnect", { ids }),

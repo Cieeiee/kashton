@@ -1,20 +1,37 @@
 <script setup lang="ts">
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { ref } from "vue";
-import { Button } from "@/components/ui/button";
 
 defineProps<{ title: string; action: string }>();
 const emit = defineEmits<{ confirm: [] }>();
-const dialog = ref<HTMLDialogElement>();
-defineExpose({ open: () => dialog.value?.showModal() });
+const visible = ref(false);
+defineExpose({
+  open: () => {
+    visible.value = true;
+  },
+});
 </script>
 
 <template>
-  <dialog ref="dialog" :aria-label="title" class="panel activity-dialog">
-    <h2>{{ title }}</h2>
-    <p class="my-4 text-sm leading-6 text-muted-foreground"><slot /></p>
-    <div class="flex justify-end gap-2">
-      <Button variant="outline" autofocus @click="dialog?.close()">取消</Button>
-      <Button variant="destructive" @click="emit('confirm'); dialog?.close()">{{ action }}</Button>
-    </div>
-  </dialog>
+  <AlertDialog v-model:open="visible">
+    <AlertDialogContent>
+      <AlertDialogHeader>
+        <AlertDialogTitle>{{ title }}</AlertDialogTitle>
+        <AlertDialogDescription><slot /></AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel>Cancel</AlertDialogCancel>
+        <AlertDialogAction variant="destructive" @click="emit('confirm')">{{ action }}</AlertDialogAction>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
 </template>

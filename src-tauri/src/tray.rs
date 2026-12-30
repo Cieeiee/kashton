@@ -1,0 +1,474 @@
+use crate::{
+    Core,
+    desktop::{self, Desktop},
+    execute,
+};
+use mihomo_runtime::Action;
+use serde_json::Value;
+use std::sync::atomic::Ordering;
+use tauri::{
+    AppHandle, Emitter, Manager, Wry,
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    tray::TrayIconBuilder,
+};
+
+const ID: &str = "mihomo";
+const MODES: [(&str, &str); 3] = [("rule", "Rule"), ("global", "Global"), ("direct", "Direct")];
+const PAGE: usize = 24;
+
+// Retain labels and routing state only. Never put subscription URLs or
+// credentials in native menus, event payloads or action identifiers.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Model {
+    running: bool,
+    system: bool,
+    tun: bool,
+    automatic: bool,
+    mode: String,
+    active: Option<u32>,
+    nodes: Vec<String>,
+    selected: String,
+    generation: u64,
+}
+
+impl Model {
+    fn merge(&mut self, status: &Value, result: Option<&Value>) {
+        self.system = status["systemProxy"] == true;
+        self.tun = status["tun"]["enabled"] == true;
+        self.running = status["running"] == true;
+        self.automatic = status["features"]["automatic"] == true;
+        if !self.running {
+            self.active = None;
+            self.nodes.clear();
+            self.selected.clear();
+            self.mode.clear();
+        } else if let Some(state) = result.filter(|s| s["version"].is_string()) {
+            self.mode = state["mode"].as_str().unwrap_or_default().to_owned();
+            self.selected = state["selected"].as_str().unwrap_or_default().to_owned();
+            self.active = state["active"].as_u64().and_then(|id| id.try_into().ok());
+            self.nodes = state["profiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["id"] == state["active"])
+                .and_then(|p| p["nodes"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|n| n["name"].as_str().map(str::to_owned))
+                .collect();
+        }
+    }
+
+    fn update(&mut self, status: &Value, result: Option<&Value>) -> bool {
+        let mut next = self.clone();
+        next.merge(status, result);
+        if *self == next {
+            return false;
+        }
+        next.generation = self.generation.wrapping_add(1);
+        *self = next;
+        true
+    }
+
+    fn menu_id(&self, command: &str) -> String {
+        format!("{}/{command}", self.generation)
+    }
+
+    fn action(&self, id: &str) -> Option<Action> {
+        // A menu can remain open while another window command commits.
+        // Never invert a new state in response to an old checkmark.
+        let (generation, command) = id.split_once('/')?;
+        if generation.parse::<u64>().ok()? != self.generation {
+            return None;
+        }
+        match command {
+            "power" => Some(if self.running {
+                Action::Stop
+            } else {
+                Action::Start
+            }),
+            "system" if self.running || self.system => Some(Action::SystemProxy {
+                enabled: !self.system,
+            }),
+            "tun" if self.running || self.tun => Some(Action::Tun { enabled: !self.tun }),
+            _ if !self.running => None,
+            _ => {
+                if let Some(mode) = command.strip_prefix("mode/") {
+                    return MODES
+                        .iter()
+                        .any(|(key, _)| *key == mode)
+                        .then(|| Action::Mode { mode: mode.into() });
+                }
+                let index = command.strip_prefix("node/")?;
+                let name = self.nodes.get(index.parse::<usize>().ok()?)?.clone();
+                Some(Action::TraySelect {
+                    id: self.active?,
+                    name,
+                })
+            }
+        }
+    }
+
+    fn summary(&self) -> String {
+        if !self.running {
+            return "Core stopped".into();
+        }
+        let mode = MODES
+            .iter()
+            .find(|(key, _)| *key == self.mode)
+            .map(|(_, name)| *name)
+            .unwrap_or("Running");
+        if self.mode == "direct" {
+            return "Direct mode".into();
+        }
+        let node = if self.automatic && self.active.is_some() {
+            "Automatic routing"
+        } else {
+            self.selected.as_str()
+        };
+        format!("{mode} mode · {}", label(node))
+    }
+}
+
+fn label(name: &str) -> String {
+    let mut chars = name.chars().filter(|c| !c.is_control());
+    let mut text = chars.by_ref().take(46).collect::<String>();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    if text.trim().is_empty() {
+        text = "Unnamed node".into();
+    }
+    text.replace('&', "&&")
+}
+
+pub fn sync(app: &AppHandle, status: &Value, result: Option<&Value>) -> bool {
+    let desktop = app.state::<Desktop>();
+    let Ok(mut model) = desktop.model.lock() else {
+        return false;
+    };
+    model.update(status, result)
+}
+
+fn item(app: &AppHandle, id: &str, text: &str) -> tauri::Result<MenuItem<Wry>> {
+    MenuItem::with_id(app, format!("tray/{id}"), text, true, None::<&str>)
+}
+fn check(
+    app: &AppHandle,
+    id: &str,
+    text: &str,
+    enabled: bool,
+    on: bool,
+) -> tauri::Result<CheckMenuItem<Wry>> {
+    CheckMenuItem::with_id(app, format!("tray/{id}"), text, enabled, on, None::<&str>)
+}
+
+fn menu(app: &AppHandle, model: &Model) -> tauri::Result<Menu<Wry>> {
+    let prefs = desktop::preferences(app);
+    let menu = Menu::new(app)?;
+    menu.append(&MenuItem::new(app, model.summary(), false, None::<&str>)?)?;
+    menu.append(&item(app, "show", "Show Kashton")?)?;
+    menu.append(&item(app, "hide", "Hide to Tray")?)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    let modes = Submenu::new(app, "Proxy Mode", model.running)?;
+    for (mode, title) in MODES {
+        modes.append(&check(
+            app,
+            &model.menu_id(&format!("mode/{mode}")),
+            title,
+            true,
+            mode == model.mode,
+        )?)?;
+    }
+    menu.append(&modes)?;
+    let title = if model.nodes.is_empty() {
+        "No nodes available"
+    } else if model.automatic {
+        "Select Node (Manual Mode)"
+    } else {
+        "Select Node"
+    };
+    let nodes = Submenu::new(app, title, model.running && !model.nodes.is_empty())?;
+    for (page, chunk) in model.nodes.chunks(PAGE).enumerate() {
+        let offset = page * PAGE;
+        let list = if model.nodes.len() > PAGE {
+            Submenu::new(
+                app,
+                format!("{} – {}", offset + 1, offset + chunk.len()),
+                true,
+            )?
+        } else {
+            nodes.clone()
+        };
+        for (i, name) in chunk.iter().enumerate() {
+            let id = model.menu_id(&format!("node/{}", offset + i));
+            list.append(&check(
+                app,
+                &id,
+                &label(name),
+                true,
+                !model.automatic && *name == model.selected,
+            )?)?;
+        }
+        if model.nodes.len() > PAGE {
+            nodes.append(&list)?;
+        }
+    }
+    menu.append(&nodes)?;
+    menu.append(&check(
+        app,
+        &model.menu_id("system"),
+        "System Proxy",
+        model.running || model.system,
+        model.system,
+    )?)?;
+    menu.append(&check(
+        app,
+        &model.menu_id("tun"),
+        "TUN Mode",
+        model.running || model.tun,
+        model.tun,
+    )?)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&check(
+        app,
+        if prefs.autostart == Some(true) {
+            "login/off"
+        } else {
+            "login/on"
+        },
+        "Launch at Login",
+        prefs.autostart.is_some(),
+        prefs.autostart == Some(true),
+    )?)?;
+    menu.append(&item(
+        app,
+        &model.menu_id("power"),
+        if model.running {
+            "Stop Core"
+        } else {
+            "Start Core"
+        },
+    )?)?;
+    menu.append(&item(app, "quit", "Quit Kashton")?)?;
+    Ok(menu)
+}
+
+pub fn install(app: &AppHandle) -> tauri::Result<()> {
+    let builder = TrayIconBuilder::with_id(ID);
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(tauri::include_image!("icons/tray-template.png"));
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(tauri::include_image!("icons/32x32.png"));
+    let builder = builder
+        .tooltip("Kashton")
+        .menu(&menu(app, &Model::default())?)
+        .show_menu_on_left_click(!cfg!(windows))
+        .on_menu_event(|app, event| {
+            if let Some(id) = event.id().as_ref().strip_prefix("tray/") {
+                dispatch(app, id);
+            }
+        });
+    #[cfg(windows)]
+    let builder = builder.on_tray_icon_event(|tray, event| {
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+        if matches!(
+            event,
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+        ) {
+            desktop::show(tray.app_handle());
+        }
+    });
+    builder.build(app)?;
+    Ok(())
+}
+
+pub fn redraw(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(tray) = handle.tray_by_id(ID) else {
+            return;
+        };
+        let state = handle.state::<Desktop>();
+        let Ok(model) = state.model.lock().map(|m| m.clone()) else {
+            return;
+        };
+        if let Err(err) = menu(&handle, &model).and_then(|m| tray.set_menu(Some(m))) {
+            eprintln!("Unable to update the tray menu. {err}");
+        }
+        let _ = tray.set_tooltip(Some(format!(
+            "Kashton · {}",
+            model.summary().replace("&&", "&")
+        )));
+    });
+}
+
+pub fn notify(app: &AppHandle, error: Option<String>) {
+    let _ = app.emit("tray-update", &error);
+    if error.is_some() {
+        desktop::show(app);
+    }
+}
+
+pub fn quit(app: &AppHandle) {
+    if app.state::<Desktop>().quitting.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Drop joins the owned processes before exiting. An unreadable backup
+        // stays on disk for recovery and must not trap the user in a quit loop.
+        let runtime = app
+            .state::<Core>()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(runtime);
+        app.exit(0);
+    });
+}
+
+fn dispatch(app: &AppHandle, id: &str) {
+    let desktop = app.state::<Desktop>();
+    if desktop.quitting.load(Ordering::Relaxed) {
+        return;
+    }
+    match id {
+        "show" => return desktop::show(app),
+        "hide" => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.hide();
+            }
+            return;
+        }
+        "quit" => return quit(app),
+        _ => {}
+    }
+    if desktop.busy.swap(true, Ordering::AcqRel) {
+        redraw(app);
+        return;
+    }
+    let id = id.to_owned();
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let login = matches!(id.as_str(), "login/on" | "login/off");
+        let result = if login {
+            desktop::update(&app, Some("autostart"), Some(id == "login/on"))
+        } else {
+            execute(&app, crate::Request::Menu(&id))
+        };
+        state.busy.store(false, Ordering::Release);
+        // Native check items toggle immediately, even when the command fails.
+        if result.is_err() {
+            redraw(&app);
+        }
+        if !login || result.is_err() {
+            notify(&app, result.err());
+        }
+    });
+}
+
+pub fn action(app: &AppHandle, id: &str) -> Result<Action, String> {
+    app.state::<Desktop>()
+        .model
+        .lock()
+        .ok()
+        .and_then(|m| m.action(id))
+        .ok_or_else(|| "The tray menu changed. Select the item again.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_current_subscription_is_selectable_and_stale_clicks_are_rejected() {
+        let mut model = Model::default();
+        let status = json!({"running":true});
+        let mut snapshot = json!({
+            "version":"v1","mode":"global","selected":"A & B","active":2,
+            "profiles":[
+                {"id":1,"nodes":[{"name":"other"}]},
+                {"id":2,"url":"https://private.example/token","nodes":[{"name":"A & B"}]}
+            ]
+        });
+        assert!(model.update(&status, Some(&snapshot)));
+        assert!(!model.update(&status, None));
+        assert_eq!(model.nodes, ["A & B"]);
+        assert!(!format!("{model:?}").contains("private.example"));
+        let id = model.menu_id("node/0");
+        assert!(
+            matches!(model.action(&id), Some(Action::TraySelect { id:2, name }) if name=="A & B")
+        );
+        assert!(model.action(&model.menu_id("node/1")).is_none());
+        snapshot["active"] = json!(1);
+        assert!(model.update(&status, Some(&snapshot)));
+        assert!(model.action(&id).is_none());
+        assert_eq!(model.nodes, ["other"]);
+    }
+
+    #[test]
+    fn switches_follow_runtime_status_and_stop_clears_node_actions() {
+        let mut model = Model::default();
+        let state = json!({"version":"v1","active":3,"mode":"rule","profiles":[{"id":3,"nodes":[{"name":"one"}]}]});
+        model.update(
+            &json!({"running":true,"systemProxy":true,"features":{"automatic":true}}),
+            Some(&state),
+        );
+        assert_eq!(model.summary(), "Rule mode · Automatic routing");
+        assert!(matches!(
+            model.action(&model.menu_id("system")),
+            Some(Action::SystemProxy { enabled: false })
+        ));
+        assert!(matches!(
+            model.action(&model.menu_id("tun")),
+            Some(Action::Tun { enabled: true })
+        ));
+        assert!(
+            matches!(model.action(&model.menu_id("mode/direct")), Some(Action::Mode { mode }) if mode=="direct")
+        );
+        assert!(model.action(&model.menu_id("mode/unknown")).is_none());
+        model.update(&json!({"running":false,"systemProxy":true}), None);
+        assert!(model.nodes.is_empty());
+        assert!(model.action(&model.menu_id("mode/global")).is_none());
+        assert!(model.action(&model.menu_id("tun")).is_none());
+        assert!(matches!(
+            model.action(&model.menu_id("system")),
+            Some(Action::SystemProxy { enabled: false })
+        ));
+        assert!(matches!(
+            model.action(&model.menu_id("power")),
+            Some(Action::Start)
+        ));
+    }
+
+    #[test]
+    fn old_menu_cannot_reverse_a_new_toggle() {
+        let mut model = Model::default();
+        model.update(&json!({"running":true}), None);
+        let id = model.menu_id("tun");
+        assert!(matches!(
+            model.action(&id),
+            Some(Action::Tun { enabled: true })
+        ));
+        model.update(&json!({"running":true,"tun":{"enabled":true}}), None);
+        assert!(model.action(&id).is_none());
+        assert!(matches!(
+            model.action(&model.menu_id("tun")),
+            Some(Action::Tun { enabled: false })
+        ));
+    }
+
+    #[test]
+    fn menu_labels_strip_controls_and_escape_mnemonics() {
+        assert_eq!(label("A\0\n&B"), "A&&B");
+        assert_eq!(label("\t"), "Unnamed node");
+        assert_eq!(label(&"香".repeat(50)), format!("{}…", "香".repeat(46)));
+    }
+}

@@ -1,5 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <path d="M1 31 12 8h6l11 23h-9l-5-12-5 12Z" fill="#6c8584"/>
-  <path d="M12 31 23 8h6l10 23h-9l-4-12-6 12Z" fill="#9eaea3"/>
-  <path d="m12 31 4-8 4 8Z" fill="#516b69"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>Kashton</title>
+  <defs>
+    <linearGradient id="slate" x1="0" y1="0" x2=".4" y2="1">
+      <stop stop-color="#2e425f"/>
+      <stop offset=".52" stop-color="#132139"/>
+      <stop offset="1" stop-color="#080f20"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2=".2" y2="1">
+      <stop stop-color="#7892b4"/>
+      <stop offset=".48" stop-color="#344b69"/>
+      <stop offset="1" stop-color="#263755"/>
+    </linearGradient>
+    <linearGradient id="ice" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".55" stop-color="#eff7ff"/>
+      <stop offset="1" stop-color="#b2d2f5"/>
+    </linearGradient>
+    <linearGradient id="out" x1=".8" y1="0" x2=".18" y2="1">
+      <stop stop-color="#76ffe0"/>
+      <stop offset=".6" stop-color="#30dcef"/>
+      <stop offset="1" stop-color="#0ba5ff"/>
+    </linearGradient>
+    <linearGradient id="back" x1=".22" y1=".06" x2=".72" y2="1">
+      <stop stop-color="#1254bf"/>
+      <stop offset=".42" stop-color="#348aff"/>
+      <stop offset="1" stop-color="#796cff"/>
+    </linearGradient>
+  </defs>
+  <path id="tile" d="M64 3C92 3 106 3 115.5 12.5S125 36 125 64 125 106 115.5 115.5 92 125 64 125 22 125 12.5 115.5 3 92 3 64 3 22 12.5 12.5 36 3 64 3Z"
+        fill="url(#slate)" stroke="url(#edge)" stroke-width="1.25"/>
+  <g id="monogram">
+    <path fill="url(#ice)" d="M28 41 40 29H46V87L34 99H28Z"/>
+    <path fill="url(#back)" d="M54 55 71 64 106 99H80L54 73Z"/>
+    <path fill="url(#out)" d="M54 55 80 29H106L71 64 54 73Z"/>
+  </g>
 </svg>

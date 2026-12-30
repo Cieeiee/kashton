@@ -1,7 +1,7 @@
 use crate::{Result, Sources};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -35,14 +35,20 @@ impl Storage {
         builder
             .create(&home)
             .map_err(|_| "Unable to create the application data directory")?;
+        // Windows cannot lock an append-only handle. Never truncate an existing lock file.
         let lock = File::options()
             .create(true)
-            .append(true)
+            .write(true)
+            .truncate(false)
             .open(dir.join("runtime.lock"))
             .map_err(|_| "Unable to open the application data directory")?;
-        lock.try_lock().map_err(
-            |_| "Application data is locked. Check for another running instance of Kashton.",
-        )?;
+        lock.try_lock().map_err(|err| match err {
+            TryLockError::WouldBlock => {
+                "Application data is locked. Check for another running instance of Kashton."
+                    .to_owned()
+            }
+            TryLockError::Error(error) => format!("Unable to lock application data. {error}"),
+        })?;
         Ok(Self {
             home,
             settings: dir.join("subscriptions.json"),

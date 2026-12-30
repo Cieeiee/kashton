@@ -16,6 +16,14 @@ const ID: &str = "mihomo";
 const MODES: [(&str, &str); 3] = [("rule", "Rule"), ("global", "Global"), ("direct", "Direct")];
 const PAGE: usize = 24;
 
+#[derive(Clone, PartialEq, Debug)]
+struct Group {
+    name: String,
+    members: Vec<String>,
+    current: Option<String>,
+    manual: bool,
+}
+
 // Retain labels and routing state only. Never put subscription URLs or
 // credentials in native menus, event payloads or action identifiers.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -27,6 +35,7 @@ pub struct Model {
     mode: String,
     active: Option<u32>,
     nodes: Vec<String>,
+    groups: Vec<Group>,
     selected: String,
     generation: u64,
 }
@@ -40,6 +49,7 @@ impl Model {
         if !self.running {
             self.active = None;
             self.nodes.clear();
+            self.groups.clear();
             self.selected.clear();
             self.mode.clear();
         } else if let Some(state) = result.filter(|s| s["version"].is_string()) {
@@ -55,6 +65,24 @@ impl Model {
                 .into_iter()
                 .flatten()
                 .filter_map(|n| n["name"].as_str().map(str::to_owned))
+                .collect();
+            self.groups = state["groups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter_map(|(i, g)| {
+                    Some(Group {
+                        name: g["name"].as_str()?.to_owned(),
+                        members: g["members"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(|m| m.as_str().map(str::to_owned))
+                            .collect(),
+                        current: g["now"].as_str().map(str::to_owned),
+                        manual: g["type"] == "select" && !(i == 0 && self.automatic),
+                    })
+                })
                 .collect();
         }
     }
@@ -98,6 +126,18 @@ impl Model {
                         .iter()
                         .any(|(key, _)| *key == mode)
                         .then(|| Action::Mode { mode: mode.into() });
+                }
+                if let Some(path) = command.strip_prefix("group/") {
+                    let (index, member) = path.split_once('/')?;
+                    let group = self.groups.get(index.parse::<usize>().ok()?)?;
+                    if !group.manual {
+                        return None;
+                    }
+                    return Some(Action::SelectGroup {
+                        id: self.active?,
+                        group: group.name.clone(),
+                        member: group.members.get(member.parse::<usize>().ok()?)?.clone(),
+                    });
                 }
                 let index = command.strip_prefix("node/")?;
                 let name = self.nodes.get(index.parse::<usize>().ok()?)?.clone();
@@ -163,6 +203,41 @@ fn check(
     CheckMenuItem::with_id(app, format!("tray/{id}"), text, enabled, on, None::<&str>)
 }
 
+fn append_members(
+    app: &AppHandle,
+    parent: &Submenu<Wry>,
+    members: &[String],
+    current: Option<&str>,
+    manual: bool,
+    id: impl Fn(usize) -> String,
+) -> tauri::Result<()> {
+    for (page, chunk) in members.chunks(PAGE).enumerate() {
+        let offset = page * PAGE;
+        let list = if members.len() > PAGE {
+            Submenu::new(
+                app,
+                format!("{} – {}", offset + 1, offset + chunk.len()),
+                true,
+            )?
+        } else {
+            parent.clone()
+        };
+        for (i, name) in chunk.iter().enumerate() {
+            list.append(&check(
+                app,
+                &id(offset + i),
+                &label(name),
+                manual,
+                Some(name.as_str()) == current,
+            )?)?;
+        }
+        if members.len() > PAGE {
+            parent.append(&list)?;
+        }
+    }
+    Ok(())
+}
+
 fn menu(app: &AppHandle, model: &Model) -> tauri::Result<Menu<Wry>> {
     let prefs = desktop::preferences(app);
     let menu = Menu::new(app)?;
@@ -181,38 +256,53 @@ fn menu(app: &AppHandle, model: &Model) -> tauri::Result<Menu<Wry>> {
         )?)?;
     }
     menu.append(&modes)?;
-    let title = if model.nodes.is_empty() {
+    let available = !model.nodes.is_empty() || !model.groups.is_empty();
+    let title = if !available {
         "No nodes available"
-    } else if model.automatic {
+    } else if model.automatic && model.groups.is_empty() {
         "Select Node (Manual Mode)"
     } else {
         "Select Node"
     };
-    let nodes = Submenu::new(app, title, model.running && !model.nodes.is_empty())?;
-    for (page, chunk) in model.nodes.chunks(PAGE).enumerate() {
-        let offset = page * PAGE;
-        let list = if model.nodes.len() > PAGE {
-            Submenu::new(
-                app,
-                format!("{} – {}", offset + 1, offset + chunk.len()),
-                true,
-            )?
-        } else {
+    let nodes = Submenu::new(app, title, model.running && available)?;
+    for (index, group) in model.groups.iter().enumerate() {
+        let mut title = label(&group.name);
+        if !group.manual {
+            title.push_str(" (Auto)");
+        }
+        let list = Submenu::new(app, title, !group.members.is_empty())?;
+        append_members(
+            app,
+            &list,
+            &group.members,
+            group.current.as_deref(),
+            group.manual,
+            |i| model.menu_id(&format!("group/{index}/{i}")),
+        )?;
+        nodes.append(&list)?;
+    }
+    if !model.nodes.is_empty() {
+        let list = if model.groups.is_empty() {
             nodes.clone()
-        };
-        for (i, name) in chunk.iter().enumerate() {
-            let id = model.menu_id(&format!("node/{}", offset + i));
-            list.append(&check(
-                app,
-                &id,
-                &label(name),
-                true,
-                !model.automatic && *name == model.selected,
-            )?)?;
-        }
-        if model.nodes.len() > PAGE {
+        } else {
+            nodes.append(&PredefinedMenuItem::separator(app)?)?;
+            let title = if model.automatic {
+                "All Nodes (Manual Mode)"
+            } else {
+                "All Nodes"
+            };
+            let list = Submenu::new(app, title, true)?;
             nodes.append(&list)?;
-        }
+            list
+        };
+        append_members(
+            app,
+            &list,
+            &model.nodes,
+            (!model.automatic).then_some(model.selected.as_str()),
+            true,
+            |i| model.menu_id(&format!("node/{i}")),
+        )?;
     }
     menu.append(&nodes)?;
     menu.append(&check(
@@ -411,6 +501,52 @@ mod tests {
         assert!(model.update(&status, Some(&snapshot)));
         assert!(model.action(&id).is_none());
         assert_eq!(model.nodes, ["other"]);
+    }
+
+    #[test]
+    fn group_menu_selects_the_exact_group_and_rejects_stale_or_automatic_choices() {
+        let mut model = Model::default();
+        let mut state = json!({
+            "version":"v1", "active":4, "mode":"rule", "selected":"Tokyo",
+            "profiles":[{"id":4, "nodes":[{"name":"Tokyo"}]}],
+            "groups":[
+                {"name":"Main","type":"select","members":["Region","Tokyo"],"now":"Region"},
+                {"name":"Video / Music","type":"select","members":["Tokyo","DIRECT","Region"],"now":"Tokyo"},
+                {"name":"Region","type":"url-test","members":["Tokyo"],"now":"Tokyo"}
+            ]
+        });
+        let status = json!({"running":true});
+        model.update(&status, Some(&state));
+        let select = model.menu_id("group/1/2");
+        assert!(
+            matches!(model.action(&select), Some(Action::SelectGroup { id:4, group, member })
+            if group == "Video / Music" && member == "Region")
+        );
+        assert!(
+            matches!(model.action(&model.menu_id("group/1/1")), Some(Action::SelectGroup { member, .. }) if member == "DIRECT")
+        );
+        for command in [
+            "group/2/0",
+            "group/0/2",
+            "group/7/0",
+            "group/1",
+            "group/1/0/2",
+        ] {
+            assert!(model.action(&model.menu_id(command)).is_none());
+        }
+        state["groups"][1]["now"] = json!("DIRECT");
+        assert!(model.update(&status, Some(&state)));
+        assert!(model.action(&select).is_none());
+        assert_eq!(model.groups[1].current.as_deref(), Some("DIRECT"));
+        model.update(
+            &json!({"running":true,"features":{"automatic":true}}),
+            Some(&state),
+        );
+        assert!(model.action(&model.menu_id("group/0/0")).is_none());
+        assert!(model.action(&model.menu_id("group/1/0")).is_some());
+        assert!(model.action(&model.menu_id("node/0")).is_some());
+        model.update(&json!({"running":false}), None);
+        assert!(model.groups.is_empty());
     }
 
     #[test]

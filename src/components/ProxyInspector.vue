@@ -8,6 +8,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { computed, ref, watch } from "vue";
 import { Gauge, Layers3, RefreshCw } from "@lucide/vue";
 import { useClientStore } from "@/stores/client";
+import LatencyBadge from "@/components/LatencyBadge.vue";
 import { useController, type Provider, type ProxyInfo } from "@/lib/controller";
 
 const client = useClientStore();
@@ -173,7 +174,7 @@ function test() {
         <FieldContent class="basis-48">
           <FieldTitle>{{ info.name }}</FieldTitle>
           <FieldDescription>
-            {{ info.type }} · {{ info.alive === false ? "Unavailable" : "available" }} · UDP {{ info.udp ? "supported" : "off" }}
+            {{ info.type }} · <span v-if="info.alive === false" class="text-destructive">Unavailable</span><template v-else>available</template> · UDP {{ info.udp ? "supported" : "off" }}
           </FieldDescription>
         </FieldContent>
         <div v-if="info.now">
@@ -186,7 +187,7 @@ function test() {
         </div>
         <div v-if="info.history?.length">
           <FieldDescription>Last latency</FieldDescription>
-          {{ info.history[info.history.length - 1]?.delay || "—" }} ms
+          <LatencyBadge :delay="info.history[info.history.length - 1]?.delay ?? null" />
         </div>
       </div>
       <div v-if="automatic" class="flex flex-wrap items-center justify-between gap-3">
@@ -200,7 +201,7 @@ function test() {
       <FieldDescription v-else-if="feedback || pending" role="status">{{ pending ? "Requesting…" : feedback }}</FieldDescription>
       <div v-for="[label, delay] in rows" :key="label" class="flex flex-wrap items-center justify-between gap-3">
         <span>{{ label }}</span>
-        <code>{{ delay ? delay + " ms" : "No result" }}</code>
+        <LatencyBadge :delay="delay" />
       </div>
     </CardContent>
   </Card>

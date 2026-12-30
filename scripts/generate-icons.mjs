@@ -6,9 +6,9 @@ import { join } from "node:path";
 
 const cli = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
 const svg = readFileSync("public/mark.svg", "utf8");
-const symbol = svg.match(/<g id="monogram">[\s\S]*?<\/g>/)?.[0];
+const symbol = svg.match(/<g id="orbit"[^>]*>[\s\S]*?<\/g>/)?.[0];
 if (!symbol || !svg.includes('viewBox="0 0 128 128"')) {
-  throw new Error("Expected a 128-unit mark with a monogram group");
+  throw new Error("Expected a 128-unit mark with an orbit group");
 }
 
 // Allow room around the tile for the macOS Dock. Windows uses the full canvas.
@@ -19,8 +19,8 @@ const mac = svg
   </filter></defs>`)
   .replace('<path id="tile"', '<path id="tile" filter="url(#shadow)"');
 
-// macOS tints the alpha mask. Center the bare K in a 22 pt menu bar image at 2x.
-const template = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="12 9 110 110">
+// macOS tints the alpha mask. Center the planet in a 22 pt menu bar image at 2x.
+const template = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="8 8 112 112">
   ${symbol.replaceAll(/ fill="url\(#[\w-]+\)"/g, "")}
 </svg>`;
 

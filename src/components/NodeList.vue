@@ -10,8 +10,9 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { computed, ref, watch } from "vue";
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, Gauge, LoaderCircle, Signal, Square } from "@lucide/vue";
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, Gauge, LoaderCircle, Square } from "@lucide/vue";
 import { useClientStore } from "@/stores/client";
+import LatencyBadge from "@/components/LatencyBadge.vue";
 import { compareLatency } from "@/stores/health";
 
 const client = useClientStore();
@@ -31,7 +32,6 @@ watch(
 );
 const sortHint = computed(() => (order.value === 0 ? "Sort by lowest latency" : order.value === 1 ? "Sort by highest latency" : "Restore subscription order"));
 const term = computed(() => props.search.trim().toLowerCase());
-const unavailable = { timeout: "Timeout", unavailable: "Unavailable", error: "Check failed" };
 const disabled = computed(() => !client.running || client.busy || !!health.progress);
 
 const visible = computed(() => {
@@ -160,16 +160,7 @@ const summary = computed(() => {
               <Badge variant="secondary">{{ node.protocol }}</Badge>
             </TableCell>
             <TableCell>
-              <Badge v-if="health.testing.has(node.name)" variant="outline">Testing</Badge>
-              <Badge
-                v-else-if="typeof delay === 'number'"
-                :variant="delay >= 300 ? 'destructive' : delay >= 150 ? 'secondary' : 'outline'"
-              >
-                <Signal />
-                {{ delay }} ms
-              </Badge>
-              <Badge v-else-if="delay" variant="destructive">{{ unavailable[delay] }}</Badge>
-              <span v-else :title="client.running ? 'Untested' : 'Stopped'">—</span>
+              <LatencyBadge :delay="delay" :testing="health.testing.has(node.name)" />
             </TableCell>
             <TableCell class="text-right" @click.stop>
               <Button

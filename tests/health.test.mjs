@@ -2,7 +2,57 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { effectScope, ref } from "vue";
-import { compareLatency, useNodeHealth } from "../src/stores/health.ts";
+import { compareLatency, groupHealth, latencyTone, useNodeHealth } from "../src/stores/health.ts";
+
+test("only failed probes are red, even very slow successes stay yellow", () => {
+  assert.equal(latencyTone(null), "unknown");
+  for (const failed of [0, "timeout", "unavailable", "error"]) assert.equal(latencyTone(failed), "failed");
+  assert.equal(latencyTone(149), "low");
+  assert.equal(latencyTone(150), "high");
+  assert.equal(latencyTone(3200), "high");
+});
+
+test("one batch action follows the open group, with search taking priority across groups", t => {
+  const { nodes } = fixture(t, async () => 20);
+  const { view } = groupHealth(nodes, [
+    { name: "Video", members: ["0", "1", "DIRECT"], now: "0" },
+    { name: "Music", members: ["1", "2"], now: "2" },
+    { name: "Shared", members: ["Music", "REJECT"], now: "Music" },
+  ]);
+  assert.deepEqual(view("").batch, nodes.slice(0, 3));
+  assert.deepEqual(view(" ", "Video").batch, nodes.slice(0, 2));
+  assert.deepEqual(view("", "Shared").batch, nodes.slice(1, 3));
+  assert.deepEqual(view("2", "Video").batch, [nodes[2]]);
+  assert.deepEqual(view("1", "Music").batch, [nodes[1]]);
+  assert.deepEqual(view(" video ", "Music").batch, nodes.slice(0, 2));
+  assert.deepEqual(view("DIRECT").batch, []);
+  assert.deepEqual(view("missing", "Music").visible, []);
+  assert.equal(view("missing", "Music").expanded, undefined);
+});
+
+test("group health resolves nested choices, tests unique leaves and shares node results", async t => {
+  const { nodes, health } = fixture(t, async (_, node) => node.name === "1" ? "timeout" : 29);
+  const groups = [
+    { name: "Media", members: ["Region", "0", "DIRECT", "REJECT"], now: "Region" },
+    { name: "Region", members: ["0", "1"], now: "1" },
+    { name: "Other", members: ["2"], now: "2" },
+  ];
+  const index = groupHealth(nodes, groups);
+  assert.deepEqual(index.targets(["Media"]), nodes.slice(0, 2));
+  assert.deepEqual(index.targets(["1", "DIRECT", "missing"]), [nodes[1]]);
+  await health.check(index.targets(["Media", "Region"]));
+  assert.equal(health.result(index.current("Media")), "timeout");
+  assert.equal(health.result(nodes[0]), 29);
+  assert.equal(health.result(nodes[2]), null);
+  groups[0].now = "DIRECT";
+  assert.equal(index.current("Media"), undefined);
+  groups[0].now = "AUTO";
+  assert.equal(groupHealth(nodes, groups, nodes[2]).current("Media"), nodes[2]);
+  groups[0].now = "Media";
+  groups[0].members.push("Media");
+  assert.equal(index.current("Media"), undefined);
+  assert.equal(index.targets(["Media"]).length, 2);
+});
 
 function fixture(t, probe, count = 4) {
   const scope = effectScope();

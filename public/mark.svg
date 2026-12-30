@@ -1,37 +1,38 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
   <title>Kashton</title>
   <defs>
-    <linearGradient id="slate" x1="0" y1="0" x2=".4" y2="1">
-      <stop stop-color="#2e425f"/>
-      <stop offset=".52" stop-color="#132139"/>
-      <stop offset="1" stop-color="#080f20"/>
+    <linearGradient id="night" x1=".2" y1="0" x2=".7" y2="1">
+      <stop stop-color="#36296b"/>
+      <stop offset=".6" stop-color="#181739"/>
+      <stop offset="1" stop-color="#0b0c24"/>
     </linearGradient>
-    <linearGradient id="edge" x1="0" y1="0" x2=".2" y2="1">
-      <stop stop-color="#7892b4"/>
-      <stop offset=".48" stop-color="#344b69"/>
-      <stop offset="1" stop-color="#263755"/>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#7060a1"/>
+      <stop offset="1" stop-color="#282549"/>
     </linearGradient>
-    <linearGradient id="ice" x1="0" y1="0" x2=".25" y2="1">
-      <stop stop-color="#fff"/>
-      <stop offset=".55" stop-color="#eff7ff"/>
-      <stop offset="1" stop-color="#b2d2f5"/>
+    <radialGradient id="sunrise" cx=".36" cy=".04" r="1">
+      <stop stop-color="#fff0af"/>
+      <stop offset=".4" stop-color="#ffb064"/>
+      <stop offset=".78" stop-color="#ff696f"/>
+      <stop offset="1" stop-color="#e23a81"/>
+    </radialGradient>
+    <linearGradient id="shadowSide" x1=".2" y1="0" x2=".65" y2="1">
+      <stop stop-color="#ff7096"/>
+      <stop offset=".52" stop-color="#bb56ed"/>
+      <stop offset="1" stop-color="#7359ff"/>
     </linearGradient>
-    <linearGradient id="out" x1=".8" y1="0" x2=".18" y2="1">
-      <stop stop-color="#76ffe0"/>
-      <stop offset=".6" stop-color="#30dcef"/>
-      <stop offset="1" stop-color="#0ba5ff"/>
-    </linearGradient>
-    <linearGradient id="back" x1=".22" y1=".06" x2=".72" y2="1">
-      <stop stop-color="#1254bf"/>
-      <stop offset=".42" stop-color="#348aff"/>
-      <stop offset="1" stop-color="#796cff"/>
+    <linearGradient id="ice" x2="1" y2=".15">
+      <stop stop-color="#a5abff"/>
+      <stop offset=".4" stop-color="#ffffff"/>
+      <stop offset=".78" stop-color="#fff7e9"/>
+      <stop offset="1" stop-color="#ffc6bc"/>
     </linearGradient>
   </defs>
   <path id="tile" d="M64 3C92 3 106 3 115.5 12.5S125 36 125 64 125 106 115.5 115.5 92 125 64 125 22 125 12.5 115.5 3 92 3 64 3 22 12.5 12.5 36 3 64 3Z"
-        fill="url(#slate)" stroke="url(#edge)" stroke-width="1.25"/>
-  <g id="monogram">
-    <path fill="url(#ice)" d="M28 41 40 29H46V87L34 99H28Z"/>
-    <path fill="url(#back)" d="M54 55 71 64 106 99H80L54 73Z"/>
-    <path fill="url(#out)" d="M54 55 80 29H106L71 64 54 73Z"/>
+        fill="url(#night)" stroke="url(#edge)" stroke-width="1.25"/>
+  <g id="orbit" transform="translate(64 64) rotate(-32)">
+    <path fill="url(#sunrise)" d="M-34 0a34 34 0 0 1 68 0C16 5-16 5-34 0Z"/>
+    <path fill="url(#shadowSide)" d="M-29 18a34 34 0 0 0 58 0C11 22-11 22-29 18Z"/>
+    <path fill="url(#ice)" d="M-37-12C-64-6-60 16 0 16S64-6 37-12L38-7C58 0 31 9 0 9S-58 0-38-7Z"/>
   </g>
 </svg>

@@ -1,17 +1,38 @@
 # Kashton
 
-面向 Windows 和 macOS 的 Mihomo 管理客户端，使用 Tauri 2、Vue 3、TypeScript 和 Vite。
+Kashton 是一款适用于 **macOS 和 Windows** 的桌面代理客户端，内置 Mihomo。你可以按策略组切换节点、比较延迟，也可以直接从菜单栏或系统托盘切换代理模式。
 
-桌面应用默认启动随包安装的 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。浏览器预览独立使用演示数据，不启动内核，也不会请求订阅链接。
+![Kashton 浅色界面，展示策略组、节点延迟、实时流量和代理开关](docs/images/kashton-light.png)
+
+*浅色模式下的分组视图（演示数据）。展开 Video 组即可比较节点延迟，左侧能同时查看实时流量和代理状态。*
 
 ## 使用桌面端
 
-运行 `npm run tauri dev`。右上角显示内核版本和运行状态。点击版本可查看代理地址，电源按钮只控制这个应用启动的内核。
+### 下载与安装
 
-1. 在「Subscriptions」添加可信的 HTTP 或 HTTPS 订阅，建议使用 HTTPS。客户端同步导入节点、策略组、外部集合、规则集和子规则。端口、局域网访问、控制接口、DNS、日志级别、代理模式和 TUN 仍由本地设置控制。
-2. 在「Proxies」选择节点及规则、全局或直连模式。没有订阅时默认直连。订阅不含规则时使用内置规则，localhost、127.0.0.0/8 和 192.168.0.0/16 直连，其余请求使用所选节点。
-3. 内核运行后，可以打开侧栏的「System proxy」，让遵循系统代理设置的应用使用混合端口（默认为 `127.0.0.1:7890`）。也可在单个应用中手动指定该 HTTP 或 SOCKS5 地址。需要接管不遵循系统代理的应用时，可单独开启「TUN mode」。端口被占用时会提示启动失败，不会终止其他进程。
-4. 「Connections」支持查看和断开指定连接。「Logs」显示最近 500 条记录，流量每秒采样。
+从 [GitHub Releases 下载最新版](https://github.com/Cieeiee/kashton/releases/latest)，按设备选择安装包。
+
+| 系统 | 处理器 | 安装包后缀 |
+| --- | --- | --- |
+| macOS | Apple Silicon（M 系列） | `macOS-arm64.dmg` |
+| macOS | Intel | `macOS-x64.dmg` |
+| Windows | Intel 或 AMD 64 位 | `Windows-x64.exe` |
+| Windows | ARM64 | `Windows-arm64.exe` |
+
+**macOS** 用户打开磁盘映像，将 Kashton 拖入「应用程序」后启动。**Windows** 用户运行安装程序，按提示完成安装。
+
+### 首次使用
+
+1. **添加订阅**　打开「Subscriptions → Add subscription」，填写名称，粘贴可信的订阅链接并点击「Add」。节点、策略组和规则会一起导入。已有多个订阅时，点击「Use」切换。
+2. **选择节点**　在「Proxies → All nodes」点击「Test all」测速，再点击「Latency」按延迟排序。点击节点名称即可切换。订阅包含策略组时，还可以在「Groups」中单独测速和选点。
+3. **选择模式**　日常使用可选「Rule」按规则分流。要让 Kashton 接管的连接都使用同一策略，选择「Global」。要让连接直接访问目标，选择「Direct」。
+4. **开启代理**　打开侧栏的「System proxy」，让使用系统代理的应用通过 Kashton 连接。需要接管忽略系统代理的应用时，可开启「TUN mode」并按系统提示授权。
+
+在「Connections」可以查看每条连接使用的节点，也可以断开连接。遇到问题时，打开「Logs」查看最近的记录。
+
+## 应用更新
+
+Kashton 支持内置更新。
 
 ## 设置
 
@@ -31,7 +52,10 @@
 
 ## 节点测速和健康检查
 
-- 在「Proxies」页点击节点右侧的仪表图标进行单节点测速，或点击「Test all」检查当前订阅。搜索后，批量操作仅检查匹配的节点。测速不会改变所选节点、代理模式或系统代理。
+- 在「Proxies → All nodes」点击节点右侧的仪表图标进行单节点测速，或点击「Test all」检查当前订阅。搜索后，批量操作仅检查匹配的节点。测速不会改变所选节点、代理模式或系统代理。
+- 低于 150 ms 的延迟显示为绿色，达到 150 ms 后显示为黄色。「Timeout」「Unavailable」和「Check failed」显示为红色。
+- 在「Proxies → Groups」展开分组，点击名称切换节点，点击右侧的延迟值或「—」重新测速。收起所有组时，「Test all」测试全部分组。展开一组后，「Test group」只测该组。搜索时，「Test matches」测试所有组中的匹配项。
+- 分组测速会展开嵌套组、合并同名节点，并跳过 DIRECT、REJECT 等内置策略。测速结果与「All nodes」共享。
 - 桌面端通过各节点请求 `https://www.gstatic.com/generate_204`，测量 HTTP 请求延迟，单次超时为 5 秒。最多同时检查 6 个节点。「Stop tests」会取消排队任务，忽略尚未返回的结果，已发出的请求可能仍会完成。
 - 「Auto check」默认关闭。开启后立即检查当前订阅的全部节点，之后每 5 分钟检查一次，忽略搜索条件。内核忙碌或正在测速时跳过该轮。停止内核或退出应用后关闭自动检查。浏览器预览仅模拟测速。
 - 点击「Latency」可在升序、降序和订阅原始顺序之间切换。测速中保持行顺序，结束后重新排序。延迟相同的节点按订阅顺序排列，未测、超时和失败的节点在升序和降序中都排在最后。横线表示尚未测速。若大量节点同时失败，也请检查测试地址的可达性。
@@ -40,9 +64,11 @@
 
 ### 使用订阅策略组和规则
 
+没有订阅时默认直连。订阅不含规则时，内置规则让 `localhost`、`127.0.0.0/8` 和 `192.168.0.0/16` 直连，其余请求使用所选节点。更新订阅后，端口、局域网访问、控制接口、DNS、日志级别、代理模式和 TUN 仍由本地设置控制。
+
 - 「Subscriptions」显示每个订阅的节点、策略组及规则数量。只有当前订阅的分组和规则会生效，切换订阅时会一起切换。新添订阅时，如已有当前订阅，请点击「Use」激活。
 - 在「Proxies → Groups」搜索组名或成员。展开手动组可选择节点、其他组或订阅指定的直连等策略。每个订阅分别保存选择，更新后仅恢复仍存在的组和成员。
-- 订阅中的首个组作为主策略组，供全局模式及快捷节点选择使用。在「All nodes」或托盘选择节点时，客户端会沿主组中的手动分组找到该节点。若没有可用的手动路径，请直接管理相应策略组。没有策略组时仍可通过默认 PROXY 组选择节点。
+- 订阅中的首个组作为主策略组，供全局模式及快捷节点选择使用。在「All nodes」或托盘的「All Nodes」中选择节点时，客户端会沿主组中的手动分组找到该节点。若没有可用的手动路径，请直接管理相应策略组。没有策略组时仍可通过默认 PROXY 组选择节点。
 - 「Rules」按订阅顺序显示内核实际加载的规则，支持按策略筛选、全文搜索及每页 100 条的分页。订阅规则替换内置规则。若另行配置了本地直连域名规则集，会优先匹配该规则集。全局和直连模式会跳过规则。
 - 支持 Clash YAML 的 `select`、`url-test`、`fallback` 和 `load-balance` 策略组。自动组使用客户端测速地址，最小间隔 60 秒。GEOIP 等规则首次加载时可能需要 Mihomo 联网下载对应地理数据库。
 
@@ -62,6 +88,8 @@
 
 ## 系统代理
 
+如果只想让某个应用使用代理，可以在该应用中手动设置 HTTP 或 SOCKS5 代理，默认地址为 `127.0.0.1:7890`。
+
 开关默认关闭，仅管理本应用设置的代理。macOS 使用开启时的主网络服务，设置 HTTP、HTTPS 和 SOCKS，可能需要授权。Windows 使用当前用户的 WinINet 默认连接。开启期间会暂停自动代理配置和自动发现，保留原有绕过列表。更换主网络服务后，如需继续使用请关闭再开启。
 
 开启前会把原设置写入 `system-proxy.json`。关闭开关、停止内核、检测到内核退出或正常退出应用时，会尝试恢复仍由本应用管理的设置。如恢复失败，请检查系统网络权限后重试。强制结束应用后，独立的保护进程会尝试恢复代理。若保护进程也被终止，下次启动会再次检查备份。
@@ -69,7 +97,7 @@
 ## 系统托盘与开机自启动
 
 - macOS 点击菜单栏图标打开菜单，点击程序坞中的应用图标可恢复主窗口。Windows 左键点击托盘图标显示窗口，右键打开菜单。再次启动 Windows 客户端也会唤起已有窗口。
-- 通过「Proxy Mode」切换规则、全局或直连。「Select Node」列出当前订阅的节点，每组最多 24 个。在自动选路下选定节点会切回手动，直连模式下选择节点会恢复规则模式。订阅更新后如菜单已失效，请重新打开菜单选择。
+- 通过「Proxy Mode」切换规则、全局或直连。「Select Node」按当前订阅的策略组展开，勾选当前成员，每页最多 24 项。手动组可独立切换，标注「Auto」的组仅供查看。「All Nodes」保留主组快捷选点，启用自动选路时从这里选点会切回手动。没有策略组的订阅直接列出节点。直连模式下选择节点会恢复规则模式。订阅更新后如菜单已失效，请重新打开菜单选择。
 - 「System proxy」和「TUN mode」与侧栏共用开关和授权流程。隐藏窗口后内核继续运行。选择「Stop Core」可保留托盘，选择「Quit Kashton」会停止内核并退出。两者都会关闭 TUN 并尝试恢复系统代理。
 - 在「Settings → System tray」中可分别关闭「Minimize to tray」和「Close to tray」，两项默认开启。关闭后，最小化会使用系统默认行为，关闭窗口会退出应用。偏好保存到本地应用数据目录下的 `desktop.json`。托盘创建失败时会显示主窗口并保留系统默认行为。
 - 「Launch at login」默认关闭，开启后为当前用户注册登录启动项。macOS 使用 LaunchAgent，Windows 使用当前用户的 Run 注册表项。建议安装到固定位置后再开启。登录时应用携带 `--autostart` 参数启动内核并隐藏主窗口，系统代理和 TUN 仍需手动开启。可在托盘菜单或设置页关闭自启动。
@@ -114,6 +142,8 @@
 
 ## 开发环境
 
+Kashton 使用 Tauri 2、Vue 3、TypeScript 和 Vite。浏览器预览使用演示数据，不启动内核，也不会请求订阅链接。
+
 - Node.js 22.12+ 和 npm，推荐使用 Node.js 24 LTS。
 - 桌面开发需要稳定版 Rust 和对应平台的 [Tauri 依赖](https://v2.tauri.app/start/prerequisites/)。Windows 需要 MSVC C++ 构建工具和 WebView2，macOS 需要 Xcode 命令行工具。
 
@@ -129,17 +159,6 @@
 | `npm run tauri build` | 在目标平台构建桌面安装包 |
 
 如果已单独启动 Vite，请先关闭占用 8416 端口的预览进程再运行桌面开发命令。
-
-## 应用更新
-
-已发布的 v0.1.0 没有内置更新功能。首次升级时，请从 [GitHub Releases](https://github.com/Cieeiee/kashton/releases) 手动安装支持应用更新的正式版。macOS 请先将 Kashton 拖入「应用程序」，Windows 请运行对应架构的安装程序。
-
-1. 打开 **Settings → Updates**。桌面端默认在启动时以及每隔 6 小时检查一次最新正式版。关闭自动检查后仍可点击 **Check for updates**。
-2. 如果仓库为私有，在 **GitHub access** 保存仅对 `Cieeiee/kashton` 授予 **Contents → Read-only** 的个人细粒度令牌。令牌保存在 macOS 钥匙串或 Windows 凭据管理器中，可点击 **Remove token** 删除。访问公开版本无需令牌。
-3. 查看版本号、发布日期和更新日志，点击 **Download update** 查看下载进度。Kashton 根据当前平台和架构选择文件，校验大小、签名和签名中的版本号。缺少签名或校验失败时无法安装。更新包仅保存在内存中，退出后需要重新下载。
-4. 点击 **Install and restart** 并确认。应用会断开连接、停止内核、关闭 TUN 并恢复系统代理，保留订阅和设置。若网络恢复未完成，请先在 **Settings → Network repair** 修复。
-
-浏览器预览仅模拟更新过程。桌面开发模式可检查和下载更新，安装需要使用发行构建。
 
 ## GitHub Actions 自动打包与发布
 
@@ -200,7 +219,7 @@ git push origin v0.2.0
 
 ## 内核与验证
 
-- `scripts/prepare-core.mjs` 固定官方发布版本和校验值。Tauri 使用 [externalBin](https://v2.tauri.app/develop/sidecar/) 打包内核，生成文件位于 `src-tauri/binaries`，不提交到仓库。
+- `scripts/prepare-core.mjs` 下载并校验目标平台的 Mihomo 内核。Tauri 使用 [externalBin](https://v2.tauri.app/develop/sidecar/) 打包内核，生成文件位于 `src-tauri/binaries`，不提交到仓库。
 - `src-tauri/core` 管理子进程，使用标准输入传入配置，并通过带随机密钥的本机 [Mihomo API](https://wiki.metacubex.one/api/) 读取状态和执行操作。控制端口不对局域网开放，密钥不传给前端。
 - `src-tauri/src/lib.rs` 只接收预定义操作。Vue 通过 `src/stores/client.ts` 选择桌面 IPC 或浏览器演示数据。前端入口在 `src/App.vue`，路由在 `src/router/index.ts`。
 - `cargo test --manifest-path src-tauri/core/Cargo.toml` 运行普通测试。真实内核测试会在回环地址分配临时端口，并启动本机测试订阅源，不依赖外部订阅。系统代理写入与恢复测试使用模拟设置。以下完整测试还会在 macOS 和 Windows 上只读检查系统代理，需要可用的网络服务。
@@ -223,7 +242,7 @@ cargo test --manifest-path src-tauri/core/Cargo.toml -- --include-ignored
 
 ## 前端开发
 
-- 浏览器标签页和侧栏共用 `public/mark.svg`。修改图标后，运行 `npm run icons` 重新生成 `src-tauri/icons` 下的桌面资源。macOS 菜单栏使用 `monogram` 图层生成的透明模板，Windows 托盘使用 32 像素彩色图标。
+- 浏览器标签页和侧栏共用 `public/mark.svg`。修改图标后，运行 `npm run icons` 重新生成 `src-tauri/icons` 下的桌面资源。macOS 菜单栏使用 `orbit` 图层生成的透明模板，Windows 托盘使用 32 像素彩色图标。
 - Tailwind CSS 4 通过 `@tailwindcss/vite` 加载，主题变量和全局样式在 `src/assets/main.css`。
 - shadcn-vue 使用 Reka UI 的 Lyra 风格、Geist Mono 本地字体和 Slate 明暗主题，配置见 `components.json`。组件源码放在 `src/components/ui`，例如 `import { Button } from "@/components/ui/button"`。业务页面用组件的原生变体表达状态，布局使用 Tailwind 工具类。
 - Vue Router 使用哈希路由，启动默认打开代理页。主题跟随系统，侧栏可折叠，窄窗口通过左上角按钮展开导航。流量以 MB/s 显示，每秒刷新。

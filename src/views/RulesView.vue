@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GfwListCard from "@/components/GfwListCard.vue";
 import { formatCount } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +24,7 @@ const scope = ref("");
 const subRules = computed(() => (client.running ? (client.activeProfile?.subRules ?? {}) : {}));
 const scopes = computed(() => Object.keys(subRules.value));
 const imported = computed(() => (client.running ? (client.activeProfile?.ruleProviderNames ?? []) : []));
-const local = computed(() => Object.entries(providers.value).filter(([name]) => !imported.value.includes(name)));
+const local = computed(() => Object.entries(providers.value).filter(([name]) => /^direct-domains-*$/.test(name) && !imported.value.includes(name)));
 const rules = computed(() => {
   if (!scope.value) return client.rules;
   return (subRules.value[scope.value] ?? []).map((line, index) => {
@@ -70,7 +71,7 @@ async function load() {
     ? (await api<{ providers: Record<string, RuleProvider> }>({ kind: "ruleProviders" })).providers
     : {};
 }
-watch([() => client.running, () => client.activeProfile?.id, () => client.activeProfile?.updatedAt], () => run(load), {
+watch([() => client.running, () => client.activeProfile?.id, () => client.activeProfile?.updatedAt, () => client.gfwList.legacy], () => run(load), {
   immediate: true,
 });
 function refreshSubscription() {
@@ -111,6 +112,7 @@ watch(pages, (count) => {
 
 <template>
   <section class="grid grid-cols-1 gap-4" aria-label="Routing rules">
+    <GfwListCard />
     <div v-if="scopes.length || imported.length" class="flex flex-wrap items-center gap-3">
       <NativeSelect v-if="scopes.length" v-model="scope" aria-label="Rule scope" class="max-w-64">
         <NativeSelectOption value="">Main rules</NativeSelectOption>

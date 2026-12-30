@@ -1,4 +1,6 @@
 mod api;
+mod gfwlist;
+pub use gfwlist::{GfwSettings, GfwUpdate};
 mod maintenance;
 mod streams;
 pub use api::{Api, ApiCall};
@@ -123,6 +125,8 @@ pub struct Features {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Sources {
+    #[serde(default, rename = "gfwList")]
+    gfw_list: gfwlist::Source,
     #[serde(default)]
     tun: TunSettings,
     #[serde(default)]
@@ -195,6 +199,7 @@ impl Sources {
             profile.routing = old.map(|p| p.routing.clone()).unwrap_or_default();
         }
         let next = Self {
+            gfw_list: self.gfw_list.clone(),
             settings: self.settings,
             tun: self.tun.clone(),
             features: self.features.clone(),
@@ -225,7 +230,11 @@ impl Sources {
                 imported = profile.routing.has_rules();
             }
         }
-        if !self.features.direct_domains.is_empty() {
+        // Older versions accepted AutoProxy URLs here. Keep the preference
+        // for migration without loading it as a DIRECT YAML rule provider.
+        if !self.features.direct_domains.is_empty()
+            && !gfwlist::is_official(&self.features.direct_domains)
+        {
             let mut local = String::from("direct-domains");
             while !config["rule-providers"][&local].is_null() {
                 local.push('-');
@@ -237,6 +246,7 @@ impl Sources {
                 json!(format!("RULE-SET,{local},DIRECT")),
             );
         }
+        let providers = self.gfw_list.install(&mut config);
         kernel
             .write(
                 "PUT",
@@ -251,6 +261,18 @@ impl Sources {
                 }
             })?;
         self.settings.verify(kernel)?;
+        if !providers.is_empty() {
+            let loaded = kernel.get("/providers/rules")?;
+            for name in providers {
+                if loaded["providers"][&name]["ruleCount"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    == 0
+                {
+                    return Err("Mihomo could not load the GFWList rules.".into());
+                }
+            }
+        }
         if let Some(profile) = self.profiles.iter_mut().find(|p| Some(p.id) == self.active) {
             profile.resolve(kernel)?;
             profile.restore(kernel, self.features.automatic)?;
@@ -280,6 +302,7 @@ impl Sources {
 }
 
 pub struct Runtime {
+    gfw_state: gfwlist::UpdateState,
     tun: Option<tun::Session>,
     kernel: Option<Kernel>,
     sources: Sources,
@@ -294,9 +317,13 @@ impl Runtime {
         let storage = Storage::open(dir)?;
         // Recover even when the subscriptions or the next kernel launch are broken.
         let recovered = recovery::recover(&storage);
-        let sources = storage.load()?;
+        let mut sources = storage.load()?;
+        sources
+            .gfw_list
+            .restore(&storage.home, &sources.features.direct_domains);
         storage.prune(&sources);
         Ok(Self {
+            gfw_state: Default::default(),
             kernel: None,
             tun: None,
             sources,
@@ -358,6 +385,7 @@ impl Runtime {
             "tun":self.tun_status(),
             "settings":self.sources.settings,
             "features":self.sources.features,
+            "gfwList":self.gfw_status(),
             "ws":self.kernel.as_ref().is_some_and(|k| k.ws),
             "custom":self.custom_binary().is_file(),
             "systemProxy":self.storage.backup.exists(),
@@ -409,6 +437,12 @@ impl Runtime {
     }
 
     pub fn run(&mut self, binary: &Path, action: Action) -> Result<Value> {
+        if let Action::Features { features } = &action
+            && features.direct_domains != self.sources.features.direct_domains
+            && gfwlist::is_official(&features.direct_domains)
+        {
+            return Err("Use the GFWList source instead of the direct domain list.".into());
+        }
         if matches!(action, Action::Start | Action::Tun { enabled: true }) {
             self.ensure_guard()?;
         }
@@ -606,6 +640,11 @@ impl Runtime {
             }
         };
 
+        self.commit_sources(next, result)
+    }
+
+    fn commit_sources(&mut self, next: Sources, result: Result<Value>) -> Result<Value> {
+        let kernel = self.kernel.as_ref().ok_or("Start Mihomo first")?;
         // Commit only validated kernel state. A failed disk write rolls the kernel
         // back as well, so the UI, next launch, and live routing stay consistent.
         let result = result.and_then(|state| {

@@ -72,6 +72,16 @@ Kashton 支持内置更新。
 - 「Rules」按订阅顺序显示内核实际加载的规则，支持按策略筛选、全文搜索及每页 100 条的分页。订阅规则替换内置规则。若另行配置了本地直连域名规则集，会优先匹配该规则集。全局和直连模式会跳过规则。
 - 支持 Clash YAML 的 `select`、`url-test`、`fallback` 和 `load-balance` 策略组。自动组使用客户端测速地址，最小间隔 60 秒。GEOIP 等规则首次加载时可能需要 Mihomo 联网下载对应地理数据库。
 
+### 独立使用 GFWList
+
+在「Rules → GFWList」打开开关即可启用。默认关闭。首次启用会下载并解析 [GFWList](https://github.com/gfwlist/gfwlist)，成功后显示域名数量、生效策略组和更新时间。仅「Rule」模式使用这些规则。
+
+- 点击「Configure」可选择策略组、更新周期或可信的 HTTPS 镜像。「Primary」跟随当前订阅的主组。指定的组在新订阅中不存在时，Kashton 暂时使用主组，原组恢复后自动切回。
+- 内核运行时默认每 6 小时更新一次，也可选 1、12、24 或 72 小时。最小化到托盘仍会更新，也可以点击「Update now」。更新失败时保留原有配置和缓存，到期更新失败后 15 分钟再试。
+- 自定义直连域名和排在前面的订阅规则优先。GFWList 插入到首条 `GEOIP,CN,DIRECT`、`MATCH` 或 `FINAL` 之前，没有这些规则时追加到末尾。订阅原有顺序保持不变。`@@` 域名例外跳过 GFWList，继续匹配后续规则。
+- 支持 Base64 和明文 AutoProxy。仅包含主机名的 HTTP 或 HTTPS 条目按精确域名处理，域名后缀覆盖其子域名。路径、正则和无法转换的通配符会跳过，可在「Configure」查看统计。
+- 如果旧版「Direct domain rule set」里填了可识别的 GFWList 官方或 jsDelivr 地址，Kashton 会将它预填为规则源，停止按直连列表加载，待启用成功后再清空旧字段。其他直连规则集保持不变。
+
 ### 外部节点、规则集与子规则
 
 - 支持仅含 `proxy-providers` 的订阅，也可与 `proxies` 混用。策略组可以用 `use`、`include-all` 或 `include-all-providers` 引用集合。客户端从 Mihomo 读取过滤和改名后的成员。在「Proxies → All nodes」按集合筛选和测速。全部节点按名称去重，同名节点使用首个集合测速，建议通过 `override.additional-prefix` 区分。
@@ -96,7 +106,9 @@ Kashton 支持内置更新。
 
 ## 系统托盘与开机自启动
 
-- macOS 点击菜单栏图标打开菜单，点击程序坞中的应用图标可恢复主窗口。Windows 左键点击托盘图标显示窗口，右键打开菜单。再次启动 Windows 客户端也会唤起已有窗口。
+- macOS 在其他应用全屏时，将鼠标移到屏幕顶部，点击 Kashton 菜单栏图标即可在当前桌面打开菜单。选择「Show Kashton」或点击程序坞图标可恢复主窗口。
+- macOS 使用独立的菜单栏进程，主窗口仍保留程序坞图标。菜单进程通过管道接收菜单状态和返回操作，主进程退出或意外中断后会一并退出。正常使用无需授予辅助功能或屏幕录制权限。
+- Windows 左键点击托盘图标显示窗口，右键打开菜单。再次启动 Windows 客户端也会唤起已有窗口。
 - 通过「Proxy Mode」切换规则、全局或直连。「Select Node」按当前订阅的策略组展开，勾选当前成员，每页最多 24 项。手动组可独立切换，标注「Auto」的组仅供查看。「All Nodes」保留主组快捷选点，启用自动选路时从这里选点会切回手动。没有策略组的订阅直接列出节点。直连模式下选择节点会恢复规则模式。订阅更新后如菜单已失效，请重新打开菜单选择。
 - 「System proxy」和「TUN mode」与侧栏共用开关和授权流程。隐藏窗口后内核继续运行。选择「Stop Core」可保留托盘，选择「Quit Kashton」会停止内核并退出。两者都会关闭 TUN 并尝试恢复系统代理。
 - 在「Settings → System tray」中可分别关闭「Minimize to tray」和「Close to tray」，两项默认开启。关闭后，最小化会使用系统默认行为，关闭窗口会退出应用。偏好保存到本地应用数据目录下的 `desktop.json`。托盘创建失败时会显示主窗口并保留系统默认行为。
@@ -180,7 +192,9 @@ git push origin v0.2.0
 
 标签 `vX.Y.Z` 发布正式版。`vX.Y.Z-alpha.N`、`vX.Y.Z-beta.N` 和 `vX.Y.Z-rc.N` 发布预发布版，不更新 Latest。标签中的版本号会在构建时写入应用和安装包，不修改仓库内的开发版本。
 
-前端测试、原生平台内核测试及四个构建全部成功后，工作流会核对标签指向的提交，并将安装包、更新文件、`SHA256SUMS.txt` 和自动生成的版本说明发布到 [GitHub Releases](https://github.com/Cieeiee/kashton/releases)。macOS 更新使用 `Kashton-<version>-macOS-<arch>.app.tar.gz`，Windows 复用 NSIS 安装包。每个更新文件都有同名的 `.sig` 签名。客户端按文件名匹配，请保留这些文件的原名。
+发布前，在 [CHANGELOG.md](CHANGELOG.md) 中添加与标签对应的二级标题，例如 `## 0.2.0`。GitHub Release 和应用内更新提示会使用该节内容。如果没有对应条目，工作流会回退到 GitHub 自动生成的说明。
+
+前端测试、原生平台内核测试及四个构建全部成功后，工作流会核对标签指向的提交，并将安装包、更新文件、`SHA256SUMS.txt` 和版本说明发布到 [GitHub Releases](https://github.com/Cieeiee/kashton/releases)。macOS 更新使用 `Kashton-<version>-macOS-<arch>.app.tar.gz`，Windows 复用 NSIS 安装包。每个更新文件都有同名的 `.sig` 签名。客户端按文件名匹配，请保留这些文件的原名。
 
 正式版还会发布 `latest.json`，包含更新日志、发布时间和四个平台的下载地址、文件大小与签名。客户端通过 [GitHub Releases 的固定下载地址](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) 读取清单，无需个人令牌。旧客户端仍可通过独立的 `.sig` 文件验证更新。要在本地校验整份清单，将 `KASHTON_RELEASE_DIR` 指向含清单和四个更新包的目录，运行 `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib verify_release_manifest -- --ignored`。
 
@@ -224,6 +238,7 @@ git push origin v0.2.0
 - `scripts/prepare-core.mjs` 下载并校验目标平台的 Mihomo 内核。Tauri 使用 [externalBin](https://v2.tauri.app/develop/sidecar/) 打包内核，生成文件位于 `src-tauri/binaries`，不提交到仓库。
 - `src-tauri/core` 管理子进程，使用标准输入传入配置，并通过带随机密钥的本机 [Mihomo API](https://wiki.metacubex.one/api/) 读取状态和执行操作。控制端口不对局域网开放，密钥不传给前端。
 - `src-tauri/src/lib.rs` 只接收预定义操作。Vue 通过 `src/stores/client.ts` 选择桌面 IPC 或浏览器演示数据。前端入口在 `src/App.vue`，路由在 `src/router/index.ts`。
+- 在有图形会话的 Mac 上运行 `cargo test --manifest-path src-tauri/Cargo.toml --test menu_agent -- --ignored`，验证菜单栏进程在主进程管道关闭后退出。全屏回归时，在内建屏和外接屏分别让另一个应用进入全屏，移到屏幕顶部并点击 Kashton。确认菜单在点击的屏幕可见，悬停「Proxy Mode」能展开子菜单，按 Esc 收起后原应用仍在全屏前台。图标高亮或收到菜单跟踪事件都不足以确认菜单可见。
 - `cargo test --manifest-path src-tauri/core/Cargo.toml` 运行普通测试。真实内核测试会在回环地址分配临时端口，并启动本机测试订阅源，不依赖外部订阅。系统代理写入与恢复测试使用模拟设置。以下完整测试还会在 macOS 和 Windows 上只读检查系统代理，需要可用的网络服务。
 
 在 macOS 或 Linux 上运行真实内核测试，先执行 `npm run core:prepare`，再执行以下命令。

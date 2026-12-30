@@ -1,5 +1,6 @@
+import { initialGfwList, policyNames, type GfwSettings } from "@/lib/gfwlist";
 import { previewTun, savePreviewTun, type TunSettings } from "@/lib/tun";
-import { computed, onScopeDispose, ref } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { loadDemoSettings, saveDemoSettings, type Settings } from "@/lib/settings";
 import { useNodeHealth } from "./health";
@@ -86,7 +87,7 @@ export const useDemoStore = defineStore("demo", () => {
   const running = ref(true);
   const ws = ref(false);
   const features = ref({ dns: false, automatic: false, directDomains: "" });
-  const demoRules = ref(rules.map((rule, index) => ({ ...rule, index, disabled: false, hits: [5, 9, 240][index] })));
+  const previewList = ref(initialGfwList());
   const settings = ref(loadDemoSettings());
   const systemProxy = ref(true);
   const tunState = ref(previewTun());
@@ -120,6 +121,21 @@ export const useDemoStore = defineStore("demo", () => {
       })),
     ];
   });
+  const gfwList = computed(() => {
+    const { settings } = previewList.value;
+    const names = policyNames(groups.value, features.value.automatic);
+    const policy = names.includes(settings.group) ? settings.group : names[0];
+    return { ...previewList.value, effectiveGroup: running.value && settings.enabled ? policy : "" };
+  });
+  const demoRules = ref<{ type: string; match: string; policy: string; hits: number; index: number; disabled: boolean }[]>([]);
+  watch(() => gfwList.value.effectiveGroup, policy => {
+    const rows: { type: string; match: string; policy: string; hits: number }[] =
+      rules.map((rule, index) => ({ ...rule, hits: [5, 9, 240][index] }));
+    if (policy) {
+      rows.splice(-1, 0, { type: "RULE-SET", match: "gfwlist", policy, hits: 0 });
+    }
+    demoRules.value = rows.map((row, index) => ({ ...row, index, disabled: false }));
+  }, { immediate: true });
   function selectGroup(group: string, member: string) {
     const i = groups.value.findIndex(g => g.name === group);
     if (i < 0 || !groups.value[i].members.includes(member)) return;
@@ -252,6 +268,16 @@ export const useDemoStore = defineStore("demo", () => {
 
   return {
     desktop: false as const, busy: false, error: "", rules: demoRules, ws, features, custom: false,
+    gfwList,
+    updateGfwList(settings: GfwSettings, refresh = false) {
+      const previous = previewList.value;
+      const changed = previous.settings.url !== settings.url;
+      const list = changed ? initialGfwList() : previous;
+      previewList.value = settings.enabled && (refresh || !list.updatedAt)
+        ? { ...list, settings, count: 4200, exceptions: 30, skipped: 20, updatedAt: nowSeconds() }
+        : { ...list, settings };
+      return true;
+    },
     reload: () => true,
     transport: (value: boolean) => { ws.value = value; return true; },
     disableRule: (index: number, disabled: boolean) => { demoRules.value[index].disabled = disabled; },

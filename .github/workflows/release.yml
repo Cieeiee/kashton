@@ -165,6 +165,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Read the changelog from the built commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+          path: source
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: installer-*
@@ -188,10 +196,16 @@ jobs:
           for file in "${files[@]}"; do
             [[ -f "$file" && -s "$file" && ! -L "$file" ]] || { echo "::error::Missing $file"; exit 1; }
           done
-          echo "For a new installation, use the .dmg (macOS) or .exe (Windows). Kashton verifies in-app updates using the .sig files. macOS builds are ad-hoc signed and not notarized. Windows installers have no Authenticode signature." > notes.md
+          awk -v version="$VERSION" '
+            /^## / { selected = ($0 == "## " version); next }
+            selected && (started || NF) { print; started = 1 }
+          ' ../source/CHANGELOG.md > notes.md
+          if [[ ! -s notes.md ]]; then
+            gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" \
+              -f target_commitish="$COMMIT" --jq .body > notes.md
+          fi
           echo >> notes.md
-          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" \
-            -f target_commitish="$COMMIT" --jq .body >> notes.md
+          echo "For a new installation, use the .dmg (macOS) or .exe (Windows). Kashton verifies in-app updates using the .sig files. macOS builds are ad-hoc signed and not notarized. Windows installers have no Authenticode signature." >> notes.md
           flags=()
           if [[ "$VERSION" == *-* ]]; then
             flags+=(--prerelease --latest=false)

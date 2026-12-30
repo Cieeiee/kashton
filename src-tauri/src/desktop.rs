@@ -61,6 +61,8 @@ pub struct Desktop {
     pub quitting: AtomicBool,
     pub busy: AtomicBool,
     pub model: Mutex<tray::Model>,
+    #[cfg(target_os = "macos")]
+    pub menu_agent: Mutex<Option<tray::macos::Agent>>,
 }
 
 #[cfg(target_os = "macos")]

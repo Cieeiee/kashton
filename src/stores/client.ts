@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { defineStore } from "pinia";
 import { computed, onScopeDispose, ref, shallowRef } from "vue";
 import { tunDefaults, type TunSettings, type TunStatus } from "@/lib/tun";
+import { initialGfwList, type GfwSettings, type GfwStatus } from "@/lib/gfwlist";
 import { useNodeHealth } from "./health";
 import { formatTime, nowSeconds, useDemoStore, type Mode, type Profile, type PolicyGroup } from "./demo";
 import { defaults, sameSettings, type Settings } from "@/lib/settings";
@@ -15,6 +16,7 @@ interface Status {
   recovery: { pending: boolean; warning: string | null; reaped: number };
   tun: TunStatus;
   features: Features;
+  gfwList: GfwStatus;
   ws: boolean;
   custom: boolean;
   settings: Settings;
@@ -85,6 +87,7 @@ const useKernelStore = defineStore("mihomo", () => {
   const running = ref(false);
   const ws = ref(false);
   const custom = ref(false);
+  const gfwList = shallowRef(initialGfwList());
   const features = shallowRef<Features>({ dns: false, automatic: false, directDomains: "" });
   const busy = ref(false);
   const recovery = shallowRef<Status["recovery"]>({ pending: false, warning: null, reaped: 0 });
@@ -167,6 +170,7 @@ const useKernelStore = defineStore("mihomo", () => {
     ws.value = status.ws;
     custom.value = status.custom;
     features.value = status.features;
+    gfwList.value = status.gfwList;
     systemProxy.value = status.systemProxy;
     if (!status.systemProxy) proxyWarning.value = "";
     proxySupported.value = status.proxySupported;
@@ -223,22 +227,24 @@ const useKernelStore = defineStore("mihomo", () => {
   // Native actions may finish while a command is in flight. Coalesce events
   // and fetch the committed snapshot without accidentally starting a stopped core.
   let trayUpdate: string | null | undefined;
-  async function refreshFromTray() {
-    if (busy.value || trayUpdate === undefined) return;
+  let gfwUpdate = false;
+  async function refreshFromNative() {
+    if (busy.value || (trayUpdate === undefined && !gfwUpdate)) return;
+    gfwUpdate = false;
     const failure = trayUpdate;
     trayUpdate = undefined;
     await command("snapshot");
     if (failure) {
       error.value = failure;
       record(failure, "error");
-    } else {
+    } else if (failure !== undefined) {
       record("Tray action synced");
     }
   }
 
   async function command(kind: string, args: Record<string, unknown> = {}) {
     if (busy.value) return false;
-    if (["stop", "repairNetwork", "configure", "refresh", "restart", "restoreBundled", "upgrade", "features"].includes(kind)) health.cancel();
+    if (["stop", "repairNetwork", "configure", "refresh", "restart", "restoreBundled", "upgrade", "features", "updateGfwList"].includes(kind)) health.cancel();
     busy.value = true;
     authorizing.value = kind === "tun" && !!args.enabled;
     error.value = "";
@@ -246,7 +252,9 @@ const useKernelStore = defineStore("mihomo", () => {
       await polling;
       const state = kind === "initialize"
         ? await invoke<State | { status: Status }>("initialize")
-        : await invoke<State | { status: Status } | null>("mihomo", { action: { kind, ...args } });
+        : kind === "updateGfwList"
+          ? await invoke<State | { status: Status }>("update_gfw_list", args)
+          : await invoke<State | { status: Status } | null>("mihomo", { action: { kind, ...args } });
       if (kind === "refresh" && (args.id === null || args.id === active.value)) health.reset();
       if (["restart", "restoreBundled", "upgrade"].includes(kind)) { reset(); health.reset(); }
       if (state?.status) applyStatus(state.status);
@@ -267,7 +275,7 @@ const useKernelStore = defineStore("mihomo", () => {
     } finally {
       authorizing.value = false;
       busy.value = false;
-      if (trayUpdate !== undefined) void refreshFromTray();
+      void refreshFromNative();
     }
   }
 
@@ -277,11 +285,22 @@ const useKernelStore = defineStore("mihomo", () => {
   onScopeDispose(() => window.clearInterval(timer));
   const trayListener = listen<string | null>("tray-update", event => {
     trayUpdate = event.payload;
-    void refreshFromTray();
+    void refreshFromNative();
   }).catch(() => {
     record("Unable to monitor the tray. Reopen Kashton.", "warn");
   });
-  onScopeDispose(() => { void trayListener.then(unlisten => unlisten?.()); });
+  const gfwListener = listen<boolean>("gfw-list-updating", event => {
+    if (event.payload) {
+      gfwList.value = { ...gfwList.value, updating: true };
+      return;
+    }
+    gfwUpdate = true;
+    void refreshFromNative();
+  }).catch(() => record("Unable to monitor GFWList updates.", "warn"));
+  onScopeDispose(() => {
+    void trayListener.then(unlisten => unlisten?.());
+    void gfwListener.then(unlisten => unlisten?.());
+  });
   void command("initialize");
 
   function configure(list: Source[], id: number | null) {
@@ -290,7 +309,8 @@ const useKernelStore = defineStore("mihomo", () => {
 
   return {
     desktop: true as const, running, busy, error, version, port, mode, direct, nodes, selected, profiles, activeProfile,
-    ws, custom, features,
+    ws, custom, features, gfwList,
+    updateGfwList: (settings: GfwSettings, refresh = false) => command("updateGfwList", { settings, refresh }),
     transport: (ws: boolean) => command("transport", { ws }),
     maintenance: (kind: "restart" | "restoreBundled" | "upgrade", alpha: boolean, force: boolean) => command(kind, { alpha, force }),
     configureFeatures: (changes: Partial<Features>) => command("features", { features: { ...features.value, ...changes } }),

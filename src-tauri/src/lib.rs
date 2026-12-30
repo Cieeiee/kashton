@@ -2,9 +2,9 @@ mod desktop;
 mod tray;
 mod updates;
 use desktop::{Desktop, desktop_settings};
-use mihomo_runtime::{Action, Api, Runtime};
+use mihomo_runtime::{Action, Api, GfwSettings, GfwUpdate, Runtime};
 use std::sync::{Arc, Mutex, atomic::Ordering};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 type Core = Arc<Mutex<Option<Runtime>>>;
 
@@ -111,6 +111,40 @@ async fn mihomo(app: tauri::AppHandle, action: Action) -> Result<serde_json::Val
         .map_err(|_| "Core task stopped unexpectedly")?
 }
 
+fn finish_gfw(app: &tauri::AppHandle, job: GfwUpdate) -> Result<serde_json::Value, String> {
+    let download = job.fetch();
+    let core = app.state::<Core>();
+    let mut guard = core.lock().map_err(|_| "Core manager unavailable")?;
+    let runtime = guard.as_mut().ok_or("The core has stopped.")?;
+    let result = runtime.finish_gfw_update(download);
+    let changed = tray::sync(app, &runtime.status(), result.as_ref().ok());
+    drop(guard);
+    if changed {
+        tray::redraw(app);
+    }
+    result
+}
+
+#[tauri::command]
+async fn update_gfw_list(
+    app: tauri::AppHandle,
+    settings: GfwSettings,
+    refresh: bool,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let job = app
+            .state::<Core>()
+            .lock()
+            .map_err(|_| "Core manager unavailable")?
+            .as_mut()
+            .ok_or("Start Mihomo first")?
+            .begin_gfw_update(settings, refresh)?;
+        finish_gfw(&app, job)
+    })
+    .await
+    .map_err(|_| "GFWList update stopped unexpectedly.")?
+}
+
 // Hidden webviews may suspend JS timers. Keep recovery independent of rendering.
 fn supervise(app: tauri::AppHandle) {
     std::thread::spawn(move || {
@@ -130,12 +164,24 @@ fn supervise(app: tauri::AppHandle) {
                 drop(guard);
                 tray::redraw(&app);
                 tray::notify(&app, Some(error));
+            } else if let Some(job) = guard.as_mut().and_then(Runtime::scheduled_gfw_update) {
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = app.emit("gfw-list-updating", true);
+                    let _ = finish_gfw(&app, job);
+                    let _ = app.emit("gfw-list-updating", false);
+                });
             }
         }
     });
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--menu-agent")) {
+        return tray::macos::run(context);
+    }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -173,12 +219,13 @@ pub fn run() {
             mihomo,
             test_node,
             controller,
+            update_gfw_list,
             desktop_settings,
             updates::check_app_update,
             updates::download_app_update,
             updates::install_app_update
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to run Kashton")
         .run(|app, event| match event {
             #[cfg(target_os = "macos")]
@@ -187,6 +234,8 @@ pub fn run() {
                 app.state::<Desktop>()
                     .quitting
                     .store(true, Ordering::Relaxed);
+                #[cfg(target_os = "macos")]
+                tray::macos::stop(app);
                 let core = app.state::<Core>();
                 let mut runtime = core.lock().unwrap_or_else(|e| e.into_inner());
                 *runtime = None;

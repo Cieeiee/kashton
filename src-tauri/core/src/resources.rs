@@ -153,7 +153,7 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn fetch(
+pub(super) fn fetch(
     mut url: Url,
     parent: &Url,
     headers: &BTreeMap<String, Value>,

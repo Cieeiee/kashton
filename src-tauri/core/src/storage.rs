@@ -76,6 +76,13 @@ impl Storage {
         if let Ok(entries) = fs::read_dir(&self.home) {
             for entry in entries.flatten() {
                 let path = entry.path();
+                if let Some(id) = path.file_stem().and_then(|s| s.to_str())
+                    && path.extension().is_some_and(|ext| ext == "gfw")
+                    && crate::valid_cache(id)
+                    && id != sources.gfw_list.cache
+                {
+                    let _ = fs::remove_file(&path);
+                }
                 if let Some(id) = path.file_name().and_then(|n| n.to_str()).and_then(|n| {
                     n.strip_suffix(".yaml")
                         .or_else(|| n.strip_suffix(".resources"))

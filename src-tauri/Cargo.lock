@@ -1978,6 +1978,7 @@ dependencies = [
  "mihomo-runtime",
  "reqwest",
  "semver",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -1991,6 +1992,7 @@ dependencies = [
 name = "mihomo-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cc",
  "libc",
  "serde",

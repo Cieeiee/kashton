@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { ArrowDownToLine, Check, RefreshCw, ShieldCheck } from "@lucide/vue";
+import { ref } from "vue";
+import { ArrowDownToLine, Check, RefreshCw } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import ConfirmAction from "@/components/ConfirmAction.vue";
@@ -13,17 +12,8 @@ import { useClientStore } from "@/stores/client";
 
 const updates = useUpdatesStore();
 const client = useClientStore();
-const token = ref("");
 const confirm = ref<InstanceType<typeof ConfirmAction>>();
 const size = (bytes: number) => (bytes / 1048576).toFixed(1) + " MiB";
-
-onMounted(() => { void updates.access(); });
-
-function saveToken() {
-  if (!token.value.trim()) return;
-  void updates.access(token.value.trim());
-  token.value = "";
-}
 </script>
 
 <template>
@@ -38,16 +28,17 @@ function saveToken() {
         <Field orientation="horizontal">
           <FieldContent>
             <FieldLabel for="auto-update">Check for updates automatically</FieldLabel>
-            <FieldDescription>Check on startup and every six hours. You decide when to download and install.</FieldDescription>
+            <FieldDescription>Check every six hours, even across restarts. You decide when to download and install.</FieldDescription>
           </FieldContent>
           <Switch id="auto-update" :model-value="updates.automatic" @update:model-value="updates.setAutomatic" />
         </Field>
         <div class="flex flex-wrap items-center gap-3">
-          <Button variant="outline" :disabled="updates.busy || updates.ready" @click="updates.check">
+          <Button variant="outline" :disabled="updates.busy || updates.ready || updates.cooling" @click="updates.check">
             <RefreshCw /> {{ updates.phase === "checking" ? "Checking…" : "Check for updates" }}
           </Button>
           <FieldDescription v-if="updates.checked">Last checked {{ updates.checked }}</FieldDescription>
         </div>
+        <FieldDescription v-if="updates.retryTime" role="status">GitHub rate limit reached. Try again after {{ updates.retryTime }}.</FieldDescription>
         <FieldError v-if="updates.error" role="alert">{{ updates.error }}</FieldError>
       </CardContent>
     </Card>
@@ -76,27 +67,10 @@ function saveToken() {
             </Button>
             <FieldDescription>{{ client.recovery.pending ? "Repair the network before installing." : updates.desktop ? "Signature verified. Ready to install." : "Demo download complete." }}</FieldDescription>
           </div>
-          <Button v-else class="justify-self-start" :disabled="updates.busy" @click="updates.download">
+          <Button v-else class="justify-self-start" :disabled="updates.busy || !!updates.retryTime" @click="updates.download">
             <ArrowDownToLine /> Download update · {{ size(updates.release.size) }}
           </Button>
         </template>
-      </CardContent>
-    </Card>
-
-    <Card v-if="updates.desktop">
-      <CardHeader>
-        <CardTitle class="flex items-center gap-2"><ShieldCheck /> GitHub access</CardTitle>
-        <CardDescription>For private releases, use a fine-grained token with read-only Contents access to Cieeiee/kashton. It stays in your system credential store.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form class="grid gap-3" @submit.prevent="saveToken">
-          <FieldLabel for="release-token">{{ updates.hasToken ? "Replace saved token" : "Personal access token" }}</FieldLabel>
-          <Input id="release-token" v-model="token" type="password" autocomplete="off" spellcheck="false" maxlength="512" placeholder="GitHub token" />
-          <div class="flex flex-wrap gap-2">
-            <Button type="submit" :disabled="updates.busy || !token.trim()">Save token</Button>
-            <Button v-if="updates.hasToken" type="button" variant="outline" :disabled="updates.busy" @click="updates.access('')">Remove token</Button>
-          </div>
-        </form>
       </CardContent>
     </Card>
 

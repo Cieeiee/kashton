@@ -12,6 +12,10 @@ interface Release {
 }
 
 const preference = "kashton.updates.automatic";
+const cacheKey = "kashton.updates.cache";
+const minute = 60_000;
+const interval = 6 * 60 * minute;
+const maxWait = 24 * 60 * minute;
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export const useUpdatesStore = defineStore("updates", () => {
@@ -19,22 +23,97 @@ export const useUpdatesStore = defineStore("updates", () => {
   const current = ref(desktop ? "" : "0.1.0");
   const release = ref<Release>();
   const automatic = ref(true);
-  const hasToken = ref(false);
-  const checked = ref("");
+  const checkedAt = ref(0);
+  const checked = computed(() => checkedAt.value ? new Date(checkedAt.value).toLocaleString("en-US") : "");
+  const limitedUntil = ref(0);
+  const retryTime = computed(() => limitedUntil.value ? new Date(limitedUntil.value).toLocaleString("en-US") : "");
+  const cooling = ref(false);
   const error = ref("");
-  const phase = ref<"idle" | "access" | "checking" | "downloading" | "installing">("idle");
+  const phase = ref<"idle" | "checking" | "downloading" | "installing">("idle");
   const busy = computed(() => phase.value !== "idle");
   const received = ref(0);
   const percent = computed(() => release.value?.size ? Math.min(100, Math.floor(100 * received.value / release.value.size)) : 0);
   const ready = ref(false);
   const available = computed(() => !!release.value?.available);
   let timer: number | undefined;
+  let started = false;
+  let initialized = false;
+  let failures = 0;
+  let nextCheck = 0;
   try {
     automatic.value = localStorage.getItem(preference) !== "off";
   } catch { /* Storage may be disabled. */ }
 
+  // Cache display data only. The native updater retains control of the package and signature.
+  function persist() {
+    if (!desktop || !current.value) return;
+    try {
+      localStorage.setItem(cacheKey, JSON.stringify({
+        current: current.value, release: release.value, checkedAt: checkedAt.value,
+        failures, nextCheck, limitedUntil: limitedUntil.value,
+      }));
+    } catch { /* Keep the in-memory schedule when storage is unavailable. */ }
+  }
+
+  function restore() {
+    try {
+      const cache = JSON.parse(localStorage.getItem(cacheKey) ?? "null");
+      const now = Date.now();
+      if (!cache || !current.value || cache.current !== current.value ||
+          !Number.isSafeInteger(cache.checkedAt) || cache.checkedAt < 0 || cache.checkedAt > now ||
+          !Number.isSafeInteger(cache.nextCheck) || cache.nextCheck > now + maxWait ||
+          !Number.isSafeInteger(cache.limitedUntil) || cache.limitedUntil > now + maxWait ||
+          !Number.isInteger(cache.failures) || cache.failures < 0 || cache.failures > 6) return;
+      if (cache.checkedAt) {
+        const item = cache.release;
+        if (typeof item?.version !== "string" || typeof item.available !== "boolean" ||
+            typeof item.notes !== "string" || !(item.size === null || Number.isSafeInteger(item.size)) ||
+            !(item.published === null || typeof item.published === "string")) return;
+        release.value = item;
+        checkedAt.value = cache.checkedAt;
+      }
+      failures = cache.failures;
+      nextCheck = cache.nextCheck;
+      limitedUntil.value = cache.limitedUntil;
+    } catch { /* Discard an unreadable cache. */ }
+  }
+
+  function schedule() {
+    window.clearTimeout(timer);
+    if (!desktop || !initialized || busy.value || ready.value) return;
+    const now = Date.now();
+    if (limitedUntil.value <= now) limitedUntil.value = 0;
+    const manualAt = Math.max(limitedUntil.value, checkedAt.value + minute);
+    cooling.value = manualAt > now;
+    if (cooling.value) {
+      timer = window.setTimeout(schedule, manualAt - now);
+    } else if (automatic.value) {
+      if (nextCheck <= now) void check();
+      else timer = window.setTimeout(schedule, nextCheck - now);
+    }
+  }
+
+  function failed(e: unknown, operation: "check" | "download") {
+    const now = Date.now();
+    const backoff = now + Math.min(interval, 15 * minute * 2 ** failures);
+    if (e && typeof e === "object" && "rateLimited" in e && e.rateLimited === true) {
+      const { retryAfter, reset } = e as { retryAfter?: string; reset?: string };
+      const after = retryAfter && /^\d+$/.test(retryAfter)
+        ? now + Number(retryAfter) * 1000 : Date.parse(retryAfter || "");
+      const until = Math.max(after || 0, Number(reset) * 1000 || 0);
+      limitedUntil.value = until > now ? Math.min(until, now + maxWait) : backoff;
+      nextCheck = limitedUntil.value;
+    } else {
+      error.value = String(e);
+      if (operation === "download") return;
+      nextCheck = backoff;
+    }
+    failures = Math.min(6, failures + 1);
+    persist();
+  }
+
   async function check() {
-    if (busy.value || ready.value) return;
+    if (busy.value || ready.value || cooling.value || (desktop && !initialized)) return;
     phase.value = "checking";
     error.value = "";
     try {
@@ -47,51 +126,46 @@ export const useUpdatesStore = defineStore("updates", () => {
           notes: "Sample release\n\n• Check for new Kashton versions on startup.\n• Verify the signed package before installation.",
         };
       }
-      checked.value = new Date().toLocaleString("en-US");
+      checkedAt.value = Date.now();
+      failures = 0;
+      nextCheck = checkedAt.value + interval;
+      persist();
     } catch (e) {
-      error.value = String(e);
+      failed(e, "check");
     } finally {
       phase.value = "idle";
+      schedule();
     }
   }
 
   async function start() {
-    if (!desktop || timer !== undefined) return;
-    const autoCheck = () => { if (automatic.value) void check(); };
-    timer = window.setInterval(autoCheck, 6 * 60 * 60 * 1000);
+    if (!desktop || started) return;
+    started = true;
     current.value = await getVersion().catch(() => "");
-    autoCheck();
+    if (!started) return;
+    restore();
+    initialized = true;
+    schedule();
   }
-  onScopeDispose(() => window.clearInterval(timer));
+  onScopeDispose(() => {
+    started = false;
+    initialized = false;
+    window.clearTimeout(timer);
+  });
 
   function setAutomatic(enabled: boolean) {
     try {
       localStorage.setItem(preference, enabled ? "on" : "off");
       automatic.value = enabled;
-      if (enabled && desktop) void check();
+      schedule();
     } catch {
       error.value = "Unable to save the update preference.";
     }
   }
 
-  async function access(token?: string) {
-    if (!desktop || (token !== undefined && busy.value)) return;
-    if (token !== undefined) phase.value = "access";
-    try {
-      hasToken.value = await invoke<boolean>("update_access", { token: token ?? null });
-      if (token !== undefined) error.value = "";
-    } catch (e) {
-      error.value = String(e);
-      return;
-    } finally {
-      if (token !== undefined) phase.value = "idle";
-    }
-    if (token && !ready.value) await check();
-  }
-
   async function download() {
     const next = release.value;
-    if (!next?.available || !next.size || busy.value || ready.value) return;
+    if (!next?.available || !next.size || limitedUntil.value || busy.value || ready.value) return;
     phase.value = "downloading";
     received.value = 0;
     error.value = "";
@@ -108,9 +182,10 @@ export const useUpdatesStore = defineStore("updates", () => {
       }
       ready.value = true;
     } catch (e) {
-      error.value = String(e);
+      failed(e, "download");
     } finally {
       phase.value = "idle";
+      schedule();
     }
   }
 
@@ -131,8 +206,9 @@ export const useUpdatesStore = defineStore("updates", () => {
     }
     ready.value = false;
     phase.value = "idle";
+    schedule();
   }
 
-  return { desktop, current, release, automatic, hasToken, checked, error, phase, busy, received, percent, ready,
-    available, start, setAutomatic, access, check, download, install };
+  return { desktop, current, release, automatic, cooling, retryTime, checked, error, phase, busy, received, percent, ready,
+    available, start, setAutomatic, check, download, install };
 });

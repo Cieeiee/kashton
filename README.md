@@ -182,6 +182,8 @@ git push origin v0.2.0
 
 前端测试、原生平台内核测试及四个构建全部成功后，工作流会核对标签指向的提交，并将安装包、更新文件、`SHA256SUMS.txt` 和自动生成的版本说明发布到 [GitHub Releases](https://github.com/Cieeiee/kashton/releases)。macOS 更新使用 `Kashton-<version>-macOS-<arch>.app.tar.gz`，Windows 复用 NSIS 安装包。每个更新文件都有同名的 `.sig` 签名。客户端按文件名匹配，请保留这些文件的原名。
 
+正式版还会发布 `latest.json`，包含更新日志、发布时间和四个平台的下载地址、文件大小与签名。客户端通过 [GitHub Releases 的固定下载地址](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) 读取清单，无需个人令牌。旧客户端仍可通过独立的 `.sig` 文件验证更新。要在本地校验整份清单，将 `KASHTON_RELEASE_DIR` 指向含清单和四个更新包的目录，运行 `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib verify_release_manifest -- --ignored`。
+
 **更新签名**　推送标签构建时，工作流读取仓库 Actions Secret `TAURI_SIGNING_PRIVATE_KEY`。当前密钥使用空密码，公钥固定在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。请加密备份私钥，切勿提交到仓库。更换密钥会导致旧客户端无法验证新签名。手动试打包不读取签名密钥。仅发布任务需要内置 `GITHUB_TOKEN` 的 `contents: write` 权限。建议限制版本标签的创建和修改权限。已发布的版本请使用新标签迭代。
 
 **系统签名**　默认使用 macOS 临时签名（ad hoc），未做 Apple 公证，Windows 安装包没有 Authenticode 签名。系统可能提示无法验证发布者。校验下载文件时，将全部发布附件放入同一目录后，在 macOS 运行 `shasum -a 256 -c SHA256SUMS.txt`。在 Windows PowerShell 可用 `Get-FileHash .\Kashton-*.exe -Algorithm SHA256` 对照校验值。

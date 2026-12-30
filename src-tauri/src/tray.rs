@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use tauri::{
     AppHandle, Emitter, Manager, Wry,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
-    tray::TrayIconBuilder,
+    tray::{TrayIcon, TrayIconBuilder},
 };
 
 const ID: &str = "mihomo";
@@ -344,15 +344,46 @@ fn menu(app: &AppHandle, model: &Model) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
+#[cfg(target_os = "macos")]
+fn set_menu(
+    tray: &TrayIcon<Wry>,
+    menu: impl tauri::menu::ContextMenu + 'static,
+) -> tauri::Result<()> {
+    tray.with_inner_tray_icon(move |inner| {
+        unsafe extern "C" {
+            fn desktop_bind_status_menu(
+                status: *const std::ffi::c_void,
+                menu: *mut std::ffi::c_void,
+            );
+        }
+        let menu = menu.inner_context_owned();
+        if let Some(status) = inner.ns_status_item() {
+            // Tauri runs this closure on the AppKit thread. Both native objects
+            // are retained here, and the tray keeps the menu's action handlers.
+            unsafe {
+                desktop_bind_status_menu(std::ptr::from_ref(&*status).cast(), menu.ns_menu());
+            }
+        }
+        inner.set_menu(Some(menu));
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_menu(tray: &TrayIcon<Wry>, menu: Menu<Wry>) -> tauri::Result<()> {
+    tray.set_menu(Some(menu))
+}
+
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let builder = TrayIconBuilder::with_id(ID);
     #[cfg(target_os = "macos")]
     let builder = builder.icon_templated(tauri::include_image!("icons/tray-template.png"));
     #[cfg(not(target_os = "macos"))]
     let builder = builder.icon(tauri::include_image!("icons/32x32.png"));
+    let initial = menu(app, &Model::default())?;
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.menu(&initial);
     let builder = builder
         .tooltip("Kashton")
-        .menu(&menu(app, &Model::default())?)
         .show_menu_on_left_click(!cfg!(windows))
         .on_menu_event(|app, event| {
             if let Some(id) = event.id().as_ref().strip_prefix("tray/") {
@@ -373,6 +404,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             desktop::show(tray.app_handle());
         }
     });
+    #[cfg(target_os = "macos")]
+    set_menu(&builder.build(app)?, initial)?;
+    #[cfg(not(target_os = "macos"))]
     builder.build(app)?;
     Ok(())
 }
@@ -387,7 +421,7 @@ pub fn redraw(app: &AppHandle) {
         let Ok(model) = state.model.lock().map(|m| m.clone()) else {
             return;
         };
-        if let Err(err) = menu(&handle, &model).and_then(|m| tray.set_menu(Some(m))) {
+        if let Err(err) = menu(&handle, &model).and_then(|m| set_menu(&tray, m)) {
             eprintln!("Unable to update the tray menu. {err}");
         }
         let _ = tray.set_tooltip(Some(format!(

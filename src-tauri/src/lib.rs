@@ -174,7 +174,6 @@ pub fn run() {
             test_node,
             controller,
             desktop_settings,
-            updates::update_access,
             updates::check_app_update,
             updates::download_app_update,
             updates::install_app_update

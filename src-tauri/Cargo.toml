@@ -29,7 +29,6 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "system-proxy"] }
-keyring = { version = "3", features = ["apple-native", "windows-native"] }
 semver = "1"
 
 [target.'cfg(windows)'.dependencies]

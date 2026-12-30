@@ -22,10 +22,12 @@ fn main() {
     #[cfg(target_os = "macos")]
     if target.contains("apple-darwin") {
         println!("cargo:rerun-if-changed=src/minimize.m");
+        println!("cargo:rerun-if-changed=src/status_item.m");
         cc::Build::new()
             .file("src/minimize.m")
+            .file("src/status_item.m")
             .flag("-fobjc-arc")
-            .compile("minimize");
+            .compile("desktop_appkit");
         println!("cargo:rustc-link-lib=framework=AppKit");
     }
     tauri_build::build()

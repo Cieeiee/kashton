@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "test": "node --experimental-strip-types --test tests/health.test.mjs tests/settings.test.mjs tests/tun.test.mjs",
+    "test": "node --experimental-strip-types --test tests/health.test.mjs tests/settings.test.mjs tests/tun.test.mjs tests/updates.test.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "icons": "node scripts/generate-icons.mjs",

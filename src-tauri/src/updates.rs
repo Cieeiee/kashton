@@ -1,6 +1,6 @@
-// Only the native side selects a release, holds credentials and handles installer bytes.
+// Only the native side selects a release and handles installer bytes.
 use crate::{Core, Desktop, tray};
-use reqwest::{Client, Response, StatusCode, header::ACCEPT};
+use reqwest::{Client, Response, StatusCode, header::HeaderMap};
 use semver::Version;
 use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, time::Duration};
@@ -11,10 +11,10 @@ use tauri::{
 };
 use tauri_plugin_updater::UpdaterExt;
 
-const RELEASES: &str = "https://api.github.com/repos/Cieeiee/kashton/releases";
+const RELEASES: &str = "https://github.com/Cieeiee/kashton/releases";
+const MANIFEST: &str = "https://github.com/Cieeiee/kashton/releases/latest/download/latest.json";
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const BUSY: &str = "Another update operation is in progress.";
-const STORE_ERROR: &str = "Unable to access the system credential store.";
 type Result<T> = std::result::Result<T, String>;
 
 struct Ready {
@@ -23,111 +23,59 @@ struct Ready {
 }
 
 #[derive(Default)]
-pub struct Updates(Mutex<Option<Ready>>);
+pub struct Updates(Mutex<Session>);
 
-async fn credential(change: Option<String>) -> Result<Option<String>> {
-    spawn_blocking(move || {
-        let entry = keyring::Entry::new("com.liupeihang.mihomo.desktop.updates", "github")
-            .map_err(|_| STORE_ERROR)?;
-        if let Some(input) = change {
-            let token = input.trim();
-            if token.is_empty() {
-                return match entry.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(None),
-                    Err(_) => Err(STORE_ERROR.into()),
-                };
-            }
-            if token.len() > 512 || !token.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err("Invalid GitHub token.".into());
-            }
-            entry.set_password(token).map_err(|_| STORE_ERROR)?;
-        }
-        match entry.get_password() {
-            Ok(token) => Ok(Some(token)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err(STORE_ERROR.into()),
-        }
-    })
-    .await
-    .map_err(|_| STORE_ERROR)?
+#[derive(Default)]
+struct Session {
+    latest: Option<Release>,
+    pending: Option<Ready>,
 }
 
-#[tauri::command]
-pub async fn update_access(token: Option<String>) -> Result<bool> {
-    Ok(credential(token).await?.is_some())
+fn response_error(status: StatusCode, headers: &HeaderMap) -> Value {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN
+            && (header("x-ratelimit-remaining") == Some("0") || header("retry-after").is_some()))
+    {
+        return json!({
+            "rateLimited": true,
+            "retryAfter": header("retry-after"),
+            "reset": header("x-ratelimit-reset"),
+        });
+    }
+    format!("GitHub returned HTTP {}. Try again later.", status.as_u16()).into()
 }
 
-struct Github {
-    client: Client,
-    token: Option<String>,
+async fn get(url: &str, seconds: u64) -> std::result::Result<Response, Value> {
+    let response = Client::builder()
+        .https_only(true)
+        .user_agent("Kashton-Updater")
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(seconds))
+        .build()
+        .map_err(|_| "Unable to initialize HTTPS.")?
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| "Cannot reach GitHub. Check your network and try again.")?;
+    match response.status() {
+        StatusCode::OK => Ok(response),
+        StatusCode::NOT_FOUND if url == MANIFEST => {
+            Err("The latest release has no update manifest yet.".into())
+        }
+        status => Err(response_error(status, response.headers())),
+    }
 }
 
-impl Github {
-    async fn new() -> Result<Self> {
-        let client = Client::builder()
-            .https_only(true)
-            .user_agent("Kashton-Updater")
-            .connect_timeout(Duration::from_secs(12))
-            .build()
-            .map_err(|_| "Unable to initialize HTTPS.")?;
-        Ok(Self {
-            client,
-            token: credential(None).await?,
-        })
-    }
-
-    // GitHub may redirect asset requests to its CDN. Use per-request authorization;
-    // reqwest removes sensitive headers when a redirect changes hosts.
-    async fn get(&self, asset: Option<u64>) -> Result<Response> {
-        let (url, accept, seconds) = match asset {
-            None => (
-                format!("{RELEASES}/latest"),
-                "application/vnd.github+json",
-                25,
-            ),
-            Some(id) => (
-                format!("{RELEASES}/assets/{id}"),
-                "application/octet-stream",
-                300,
-            ),
-        };
-        let mut request = self
-            .client
-            .get(url)
-            .header(ACCEPT, accept)
-            .timeout(Duration::from_secs(seconds));
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|_| "Cannot reach GitHub. Check your network and try again.")?;
-        let exhausted = response
-            .headers()
-            .get("x-ratelimit-remaining")
-            .is_some_and(|v| v == "0");
-        match response.status() {
-            StatusCode::OK => Ok(response),
-            status if status == StatusCode::TOO_MANY_REQUESTS || (status == StatusCode::FORBIDDEN && exhausted) =>
-                Err("GitHub rate limit reached. Try again later.".into()),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND =>
-                Err("Release unavailable. For private releases, grant a GitHub token read access to repository contents.".into()),
-            status => Err(format!("GitHub returned HTTP {}. Try again later.", status.as_u16())),
-        }
-    }
-
-    async fn latest(&self, current: &Version) -> Result<Release> {
-        let data = read_body(self.get(None).await?, 2 * 1024 * 1024, None).await?;
-        let value =
-            serde_json::from_slice(&data).map_err(|_| "Invalid GitHub release response.")?;
-        parse_release(
-            &value,
-            current,
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-        )
-    }
+async fn latest(current: &Version) -> std::result::Result<Release, Value> {
+    let data = read_body(get(MANIFEST, 25).await?, 2 * 1024 * 1024, None).await?;
+    let value = serde_json::from_slice(&data).map_err(|_| "Invalid update manifest.")?;
+    Ok(parse_release(
+        &value,
+        current,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )?)
 }
 
 async fn read_body(
@@ -157,8 +105,8 @@ async fn read_body(
 }
 
 struct Assets {
-    package: u64,
-    signature: u64,
+    url: String,
+    signature: String,
     size: u64,
 }
 struct Release {
@@ -167,62 +115,62 @@ struct Release {
 }
 
 fn parse_release(data: &Value, current: &Version, os: &str, arch: &str) -> Result<Release> {
-    let version = data["tag_name"]
+    let version = data["version"]
         .as_str()
-        .and_then(|tag| tag.strip_prefix('v'))
-        .and_then(|tag| Version::parse(tag).ok())
-        .filter(|v| {
-            v.pre.is_empty()
-                && v.build.is_empty()
-                && data["draft"] == false
-                && data["prerelease"] == false
-        })
+        .and_then(|v| Version::parse(v).ok())
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
         .ok_or("Expected a stable Kashton release.")?;
-    let (platform, extension) = match os {
-        "macos" => ("macOS", "app.tar.gz"),
-        "windows" => ("Windows", "exe"),
+    let (target, platform, extension) = match os {
+        "macos" => ("darwin", "macOS", "app.tar.gz"),
+        "windows" => ("windows", "Windows", "exe"),
         _ => return Err("Updates require macOS or Windows.".into()),
     };
-    let arch = match arch {
+    let cpu = match arch {
         "x86_64" => "x64",
         "aarch64" => "arm64",
         _ => return Err("Unsupported CPU architecture.".into()),
     };
-    let name = format!("Kashton-{version}-{platform}-{arch}.{extension}");
-    let find = |name: &str, limit| {
-        let asset = data["assets"]
-            .as_array()?
-            .iter()
-            .find(|a| a["name"] == name && a["state"] == "uploaded")?;
-        let size = asset["size"].as_u64()?;
-        (1..=limit)
-            .contains(&size)
-            .then_some((asset["id"].as_u64()?, size))
-    };
-    let assets = find(&name, MAX_BYTES)
-        .zip(find(&format!("{name}.sig"), 8192))
-        .map(|((package, size), (signature, _))| Assets {
-            package,
-            signature,
+    // Never let the manifest select an arbitrary host, version or architecture.
+    let url =
+        format!("{RELEASES}/download/v{version}/Kashton-{version}-{platform}-{cpu}.{extension}");
+    let entry = &data["platforms"][format!("{target}-{arch}")];
+    let assets = if entry.is_null() {
+        None
+    } else {
+        let signature = entry["signature"].as_str().unwrap_or_default().trim();
+        let size = entry["size"].as_u64().unwrap_or_default();
+        if entry["url"] != url
+            || !(1..=MAX_BYTES).contains(&size)
+            || !(1..=8192).contains(&signature.len())
+        {
+            return Err("Invalid signed update metadata.".into());
+        }
+        Some(Assets {
+            url,
+            signature: signature.into(),
             size,
-        });
+        })
+    };
     let info = json!({
         "version": version.to_string(),
         "available": version.cmp_precedence(current).is_gt(),
-        "notes": data["body"].as_str().unwrap_or_default(),
-        "published": data["published_at"].as_str(),
+        "notes": data["notes"].as_str().unwrap_or_default(),
+        "published": data["pub_date"].as_str(),
         "size": assets.as_ref().map(|a| a.size),
     });
     Ok(Release { info, assets })
 }
 
 #[tauri::command]
-pub async fn check_app_update(app: AppHandle) -> Result<Value> {
-    Ok(Github::new()
-        .await?
-        .latest(&app.package_info().version)
-        .await?
-        .info)
+pub async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, Updates>,
+) -> std::result::Result<Value, Value> {
+    let mut session = state.0.try_lock().map_err(|_| BUSY)?;
+    let release = latest(&app.package_info().version).await?;
+    let info = release.info.clone();
+    session.latest = Some(release);
+    Ok(info)
 }
 
 fn verified(
@@ -230,7 +178,7 @@ fn verified(
     ready: &Ready,
 ) -> Result<tauri_plugin_updater::Update> {
     let update = builder
-        .endpoints(vec![format!("{RELEASES}/latest").parse().unwrap()])
+        .endpoints(vec![MANIFEST.parse().unwrap()])
         .and_then(|builder| builder.build())
         .and_then(|updater| updater.restore_update(ready.manifest.clone()))
         .map_err(|_| "Cannot prepare this update.")?
@@ -247,27 +195,22 @@ pub async fn download_app_update(
     state: State<'_, Updates>,
     version: String,
     progress: Channel<u64>,
-) -> Result<()> {
-    let mut pending = state.0.try_lock().map_err(|_| BUSY)?;
-    *pending = None;
-    let github = Github::new().await?;
-    let release = github.latest(&app.package_info().version).await?;
+) -> std::result::Result<(), Value> {
+    let mut session = state.0.try_lock().map_err(|_| BUSY)?;
+    session.pending = None;
+    // A restart may have restored the UI cache. Only trust metadata fetched natively.
+    if session.latest.is_none() {
+        session.latest = Some(latest(&app.package_info().version).await?);
+    }
+    let release = session.latest.as_ref().ok_or("Check for updates first.")?;
     if release.info["version"] != version || release.info["available"] != true {
         return Err("The latest release changed. Check for updates again.".into());
     }
     let files = release
         .assets
+        .as_ref()
         .ok_or("No signed update is available for this platform.")?;
-    let signature = read_body(github.get(Some(files.signature)).await?, 8192, None).await?;
-    let signature = std::str::from_utf8(&signature)
-        .map_err(|_| "Invalid signature file.")?
-        .trim();
-    let bytes = read_body(
-        github.get(Some(files.package)).await?,
-        files.size,
-        Some(&progress),
-    )
-    .await?;
+    let bytes = read_body(get(&files.url, 300).await?, files.size, Some(&progress)).await?;
     if bytes.len() as u64 != files.size {
         return Err("Incomplete update download. Try again.".into());
     }
@@ -275,13 +218,13 @@ pub async fn download_app_update(
     let ready = Ready {
         manifest: json!({
             "version": version,
-            "url": format!("{RELEASES}/assets/{}", files.package),
-            "signature": signature,
+            "url": files.url,
+            "signature": files.signature,
         }),
         bytes,
     };
     verified(app.updater_builder(), &ready)?;
-    *pending = Some(ready);
+    session.pending = Some(ready);
     Ok(())
 }
 
@@ -291,8 +234,9 @@ pub async fn install_app_update(
     state: State<'_, Updates>,
     version: String,
 ) -> Result<()> {
-    let mut pending = state.0.try_lock().map_err(|_| BUSY)?;
-    let ready = pending
+    let mut session = state.0.try_lock().map_err(|_| BUSY)?;
+    let ready = session
+        .pending
         .take()
         .filter(|p| p.manifest["version"] == version)
         .ok_or("Download the update again before installing.")?;
@@ -345,34 +289,31 @@ fn install(app: &AppHandle, ready: Ready) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn release() -> Value {
-        json!({
-            "tag_name":"v0.10.0", "draft":false, "prerelease":false,
-            "body":"Change log\n\n- Improved routes",
-            "assets":[]
-        })
-    }
-
     #[test]
-    fn matches_only_signed_assets_for_the_running_architecture() {
-        let mut data = release();
+    fn matches_signed_packages_for_each_platform() {
         let current = Version::new(0, 9, 0);
-        for (os, arch, file) in [
-            ("macos", "aarch64", "macOS-arm64.app.tar.gz"),
-            ("macos", "x86_64", "macOS-x64.app.tar.gz"),
-            ("windows", "aarch64", "Windows-arm64.exe"),
-            ("windows", "x86_64", "Windows-x64.exe"),
+        for (os, arch, target, file) in [
+            (
+                "macos",
+                "aarch64",
+                "darwin-aarch64",
+                "macOS-arm64.app.tar.gz",
+            ),
+            ("macos", "x86_64", "darwin-x86_64", "macOS-x64.app.tar.gz"),
+            ("windows", "aarch64", "windows-aarch64", "Windows-arm64.exe"),
+            ("windows", "x86_64", "windows-x86_64", "Windows-x64.exe"),
         ] {
-            let name = format!("Kashton-0.10.0-{file}");
-            data["assets"] = json!([
-                {"name":name,"id":42,"size":900,"state":"uploaded"},
-                {"name":format!("{name}.sig"),"id":43,"size":424,"state":"uploaded"}
-            ]);
+            let url = format!("{RELEASES}/download/v0.10.0/Kashton-0.10.0-{file}");
+            let mut data = json!({
+                "version":"0.10.0", "notes":"Improved routes", "pub_date":"2026-01-01T00:00:00Z",
+                "platforms":{(target):{"url":url, "signature":"signature", "size":900}}
+            });
             let result = parse_release(&data, &current, os, arch).unwrap();
             assert_eq!(result.info["available"], true);
-            assert_eq!(result.info["notes"], data["body"]);
+            assert_eq!(result.info["notes"], data["notes"]);
+            assert_eq!(result.info["published"], data["pub_date"]);
             assert_eq!(result.info["size"], 900);
-            assert_eq!(result.assets.unwrap().signature, 43);
+            assert_eq!(result.assets.unwrap().signature, "signature");
             let other = if arch == "aarch64" {
                 "x86_64"
             } else {
@@ -384,42 +325,89 @@ mod tests {
                     .assets
                     .is_none()
             );
-            data["assets"][0]["size"] = json!(MAX_BYTES + 1);
+            for (field, value) in [
+                ("url", json!("https://example.com/file")),
+                ("size", json!(MAX_BYTES + 1)),
+                ("size", json!(0)),
+                ("signature", json!(" ")),
+            ] {
+                let old = std::mem::replace(&mut data["platforms"][target][field], value);
+                assert!(parse_release(&data, &current, os, arch).is_err());
+                data["platforms"][target][field] = old;
+            }
+        }
+    }
+
+    #[test]
+    fn stable_only_and_no_downgrades() {
+        let current = Version::new(0, 10, 0);
+        for version in ["0.10.0", "0.9.0"] {
+            let result =
+                parse_release(&json!({"version":version}), &current, "macos", "aarch64").unwrap();
+            assert_eq!(result.info["available"], false);
+        }
+        for version in ["0.11.0-rc.1", "invalid", "0.11.0/other", "0.11.0+build"] {
             assert!(
-                parse_release(&data, &current, os, arch)
-                    .unwrap()
-                    .assets
-                    .is_none()
-            );
-            data["assets"][0]["size"] = json!(900);
-            data["assets"][1]["state"] = json!("starter");
-            assert!(
-                parse_release(&data, &current, os, arch)
-                    .unwrap()
-                    .assets
-                    .is_none()
+                parse_release(&json!({"version":version}), &current, "windows", "x86_64").is_err()
             );
         }
     }
 
     #[test]
-    fn legacy_releases_have_notes_but_cannot_install_or_downgrade() {
-        let mut data = release();
-        for version in [Version::new(0, 10, 0), Version::new(1, 0, 0)] {
-            let result = parse_release(&data, &version, "macos", "aarch64").unwrap();
-            assert_eq!(result.info["available"], false);
-            assert_eq!(result.info["notes"], data["body"]);
-            assert!(result.assets.is_none());
-        }
-        let version = Version::new(0, 1, 0);
-        for key in ["draft", "prerelease"] {
-            data[key] = json!(true);
-            assert!(parse_release(&data, &version, "windows", "x86_64").is_err());
-            data[key] = json!(false);
-        }
-        for tag in ["v0.2.0-rc.1", "invalid", "v0.2.0/other"] {
-            data["tag_name"] = json!(tag);
-            assert!(parse_release(&data, &version, "windows", "x86_64").is_err());
+    fn exposes_retry_headers_only_for_throttled_requests() {
+        let mut headers = HeaderMap::new();
+        assert!(response_error(StatusCode::FORBIDDEN, &headers).is_string());
+        assert_eq!(
+            response_error(StatusCode::TOO_MANY_REQUESTS, &headers)["rateLimited"],
+            true
+        );
+        headers.insert("retry-after", "120".parse().unwrap());
+        assert_eq!(
+            response_error(StatusCode::FORBIDDEN, &headers)["retryAfter"],
+            "120"
+        );
+        headers.clear();
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "1800000000".parse().unwrap());
+        assert_eq!(
+            response_error(StatusCode::FORBIDDEN, &headers)["reset"],
+            "1800000000"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a directory with latest.json and all four signed packages"]
+    fn verify_release_manifest() {
+        use std::{env, fs, path::PathBuf};
+        let dir = PathBuf::from(env::var_os("KASHTON_RELEASE_DIR").unwrap());
+        let data: Value =
+            serde_json::from_slice(&fs::read(dir.join("latest.json")).unwrap()).unwrap();
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), config["plugins"]["updater"].clone());
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        for os in ["macos", "windows"] {
+            for arch in ["aarch64", "x86_64"] {
+                let release = parse_release(&data, &Version::new(0, 1, 0), os, arch).unwrap();
+                let asset = release.assets.unwrap();
+                let bytes = fs::read(dir.join(asset.url.rsplit('/').next().unwrap())).unwrap();
+                assert_eq!(bytes.len() as u64, asset.size);
+                let ready = Ready {
+                    bytes,
+                    manifest: json!({"version": data["version"], "url":asset.url, "signature":asset.signature}),
+                };
+                let builder = app
+                    .updater_builder()
+                    .executable_path(dir.join("Kashton.app/Contents/MacOS/mihomo-desktop"));
+                verified(builder, &ready).unwrap();
+            }
         }
     }
 

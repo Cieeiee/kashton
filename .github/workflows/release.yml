@@ -188,11 +188,37 @@ jobs:
           for file in "${files[@]}"; do
             [[ -f "$file" && -s "$file" && ! -L "$file" ]] || { echo "::error::Missing $file"; exit 1; }
           done
-          sha256sum "${files[@]}" > SHA256SUMS.txt
+          echo "For a new installation, use the .dmg (macOS) or .exe (Windows). Kashton verifies in-app updates using the .sig files. macOS builds are ad-hoc signed and not notarized. Windows installers have no Authenticode signature." > notes.md
+          echo >> notes.md
+          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" \
+            -f target_commitish="$COMMIT" --jq .body >> notes.md
           flags=()
           if [[ "$VERSION" == *-* ]]; then
             flags+=(--prerelease --latest=false)
+          else
+            node --input-type=module <<'NODE'
+          import { readFileSync, statSync, writeFileSync } from "node:fs";
+          const { VERSION: version, GH_REPO } = process.env;
+          const platforms = {};
+          for (const [arch, cpu] of [["aarch64", "arm64"], ["x86_64", "x64"]]) {
+            for (const [os, platform, ext] of [["darwin", "macOS", "app.tar.gz"], ["windows", "Windows", "exe"]]) {
+              const name = `Kashton-${version}-${platform}-${cpu}.${ext}`;
+              const url = `https://github.com/${GH_REPO}/releases/download/v${version}/${name}`;
+              const size = statSync(name).size;
+              const signature = readFileSync(name + ".sig", "utf8").trim();
+              if (!signature || signature.length > 8192 || size > 256 * 1024 * 1024) {
+                throw new Error(`Invalid updater asset: ${name}`);
+              }
+              platforms[`${os}-${arch}`] = { url, size, signature };
+            }
+          }
+          const notes = readFileSync("notes.md", "utf8").trim();
+          const manifest = { version, notes, pub_date: new Date().toISOString(), platforms };
+          writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          NODE
+            files+=(latest.json)
           fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Kashton $VERSION" \
-            --generate-notes --notes "For a new installation, use the .dmg (macOS) or .exe (Windows). Kashton verifies in-app updates using the .sig files. macOS builds are ad-hoc signed and not notarized. Windows installers have no Authenticode signature." \
+            --notes-file notes.md \
             "${flags[@]}" "${files[@]}" SHA256SUMS.txt

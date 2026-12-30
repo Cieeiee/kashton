@@ -15,16 +15,29 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { computed, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { Check, Globe2, Network, RotateCcw, ScrollText } from "@lucide/vue";
 import NetworkRepair from "@/components/NetworkRepair.vue";
+import AppUpdates from "@/components/AppUpdates.vue";
 import DesktopSettings from "@/components/DesktopSettings.vue";
 import TunSettings from "@/components/TunSettings.vue";
 import { defaults, logLevels, ports, sameSettings, validateSettings } from "@/lib/settings";
 import { useClientStore } from "@/stores/client";
 
 const client = useClientStore();
-const sections = ["General", "TUN", "System tray", "Network repair"];
+const route = useRoute();
+const router = useRouter();
+const sections = ["General", "TUN", "System tray", "Network repair", "Updates"];
 const section = ref(client.recovery.pending ? "Network repair" : sections[0]);
+watch(() => route.query.tab, tab => {
+  if (tab === "updates") section.value = "Updates";
+  else if (section.value === "Updates") section.value = "General";
+}, { immediate: true });
+watch(section, name => {
+  if ((name === "Updates") !== (route.query.tab === "updates")) {
+    void router.replace({ query: { ...route.query, tab: name === "Updates" ? "updates" : undefined } });
+  }
+});
 const draft = ref({ ...client.settings });
 const saving = ref(false);
 const feedback = ref("");
@@ -70,10 +83,14 @@ async function save() {
 <template>
   <Tabs v-model="section" class="overflow-x-auto">
     <TabsList aria-label="Settings categories">
-      <TabsTrigger v-for="name in sections" :key="name" :value="name">{{ name }}</TabsTrigger>
+      <TabsTrigger v-for="name in sections" :key="name" :value="name" :aria-label="name">
+        <span class="sm:hidden">{{ name === "System tray" ? "Tray" : name === "Network repair" ? "Repair" : name }}</span>
+        <span class="hidden sm:inline">{{ name }}</span>
+      </TabsTrigger>
     </TabsList>
   </Tabs>
   <NetworkRepair v-if="section === 'Network repair'" />
+  <AppUpdates v-if="section === 'Updates'" />
   <DesktopSettings v-if="section === 'System tray'" />
   <TunSettings v-show="section === 'TUN'" />
   <form v-show="section === 'General'" class="grid grid-cols-1 gap-4" aria-label="Core settings" novalidate @submit.prevent="save">

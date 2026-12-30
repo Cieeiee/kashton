@@ -100,11 +100,16 @@ jobs:
         if: matrix.platform == 'macOS-arm64' || matrix.platform == 'Windows-x64'
         run: cargo test --locked --manifest-path src-tauri/core/Cargo.toml
       - name: Set Tauri version for this build
-        run: node -e "require('node:fs').writeFileSync('release.conf.json', JSON.stringify({version:process.env.VERSION}))"
+        run: >-
+          node -e "require('node:fs').writeFileSync('release.conf.json', JSON.stringify({
+          version:process.env.VERSION, bundle:{createUpdaterArtifacts:process.env.GITHUB_EVENT_NAME==='push'}
+          }))"
       - name: Build installer with bundled Mihomo
         env:
           TAURI_ENV_TARGET_TRIPLE: ${{ matrix.target }}
           APPLE_SIGNING_IDENTITY: '-'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
         run: npm run tauri build -- --ci --target ${{ matrix.target }} --config release.conf.json --bundles ${{ matrix.bundles }} -- --locked
       - name: Collect installer
         shell: bash
@@ -133,7 +138,16 @@ jobs:
             hdiutil verify "${files[0]}"
           fi
           mkdir installers
-          cp "${files[0]}" "installers/Kashton-$VERSION-$PLATFORM.${files[0]##*.}"
+          prefix="installers/Kashton-$VERSION-$PLATFORM"
+          cp "${files[0]}" "$prefix.${files[0]##*.}"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              cp "$bundle/macos/Kashton.app.tar.gz" "$prefix.app.tar.gz"
+              cp "$bundle/macos/Kashton.app.tar.gz.sig" "$prefix.app.tar.gz.sig"
+            else
+              cp "${files[0]}.sig" "$prefix.exe.sig"
+            fi
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-${{ matrix.platform }}
@@ -169,7 +183,8 @@ jobs:
             echo "::error::The tag no longer refers to the built commit"
             exit 1
           fi
-          files=(Kashton-"$VERSION"-macOS-{arm64,x64}.dmg Kashton-"$VERSION"-Windows-{arm64,x64}.exe)
+          files=(Kashton-"$VERSION"-macOS-{arm64,x64}.{dmg,app.tar.gz,app.tar.gz.sig}
+                 Kashton-"$VERSION"-Windows-{arm64,x64}.{exe,exe.sig})
           for file in "${files[@]}"; do
             [[ -f "$file" && -s "$file" && ! -L "$file" ]] || { echo "::error::Missing $file"; exit 1; }
           done
@@ -179,5 +194,5 @@ jobs:
             flags+=(--prerelease --latest=false)
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Kashton $VERSION" \
-            --generate-notes --notes "macOS builds are ad-hoc signed and not notarized. Windows installers are unsigned." \
+            --generate-notes --notes "For a new installation, use the .dmg (macOS) or .exe (Windows). Kashton verifies in-app updates using the .sig files. macOS builds are ad-hoc signed and not notarized. Windows installers have no Authenticode signature." \
             "${flags[@]}" "${files[@]}" SHA256SUMS.txt

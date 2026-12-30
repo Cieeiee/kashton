@@ -130,6 +130,17 @@
 
 如果已单独启动 Vite，请先关闭占用 8416 端口的预览进程再运行桌面开发命令。
 
+## 应用更新
+
+已发布的 v0.1.0 没有内置更新功能。首次升级时，请从 [GitHub Releases](https://github.com/Cieeiee/kashton/releases) 手动安装支持应用更新的正式版。macOS 请先将 Kashton 拖入「应用程序」，Windows 请运行对应架构的安装程序。
+
+1. 打开 **Settings → Updates**。桌面端默认在启动时以及每隔 6 小时检查一次最新正式版。关闭自动检查后仍可点击 **Check for updates**。
+2. 如果仓库为私有，在 **GitHub access** 保存仅对 `Cieeiee/kashton` 授予 **Contents → Read-only** 的个人细粒度令牌。令牌保存在 macOS 钥匙串或 Windows 凭据管理器中，可点击 **Remove token** 删除。访问公开版本无需令牌。
+3. 查看版本号、发布日期和更新日志，点击 **Download update** 查看下载进度。Kashton 根据当前平台和架构选择文件，校验大小、签名和签名中的版本号。缺少签名或校验失败时无法安装。更新包仅保存在内存中，退出后需要重新下载。
+4. 点击 **Install and restart** 并确认。应用会断开连接、停止内核、关闭 TUN 并恢复系统代理，保留订阅和设置。若网络恢复未完成，请先在 **Settings → Network repair** 修复。
+
+浏览器预览仅模拟更新过程。桌面开发模式可检查和下载更新，安装需要使用发行构建。
+
 ## GitHub Actions 自动打包与发布
 
 [Release Kashton](.github/workflows/release.yml) 为每种架构分别打包客户端和对应的 Mihomo。首次使用前，将工作流、应用源码、图标、测试和依赖锁文件一并提交并推送到默认分支。构建时会自动下载并校验内核，无需提交二进制文件。
@@ -150,9 +161,11 @@ git push origin v0.2.0
 
 标签 `vX.Y.Z` 发布正式版。`vX.Y.Z-alpha.N`、`vX.Y.Z-beta.N` 和 `vX.Y.Z-rc.N` 发布预发布版，不更新 Latest。标签中的版本号会在构建时写入应用和安装包，不修改仓库内的开发版本。
 
-前端测试、原生平台内核测试及四个构建全部成功后，工作流会核对标签指向的提交，并将四份安装包、`SHA256SUMS.txt` 和自动生成的版本说明发布到 [GitHub Releases](https://github.com/Cieeiee/kashton/releases)。仅发布任务需要内置 `GITHUB_TOKEN` 的 `contents: write` 权限。建议限制版本标签的创建和修改权限。已发布的版本请使用新标签迭代。
+前端测试、原生平台内核测试及四个构建全部成功后，工作流会核对标签指向的提交，并将安装包、更新文件、`SHA256SUMS.txt` 和自动生成的版本说明发布到 [GitHub Releases](https://github.com/Cieeiee/kashton/releases)。macOS 更新使用 `Kashton-<version>-macOS-<arch>.app.tar.gz`，Windows 复用 NSIS 安装包。每个更新文件都有同名的 `.sig` 签名。客户端按文件名匹配，请保留这些文件的原名。
 
-默认使用 macOS 临时签名（ad hoc），未做 Apple 公证，Windows 安装包未签名。系统可能提示无法验证发布者。校验下载文件时，将四份安装包与 `SHA256SUMS.txt` 放入同一目录后，在 macOS 运行 `shasum -a 256 -c SHA256SUMS.txt`。在 Windows PowerShell 可用 `Get-FileHash .\Kashton-*.exe -Algorithm SHA256` 对照校验值。
+**更新签名**　推送标签构建时，工作流读取仓库 Actions Secret `TAURI_SIGNING_PRIVATE_KEY`。当前密钥使用空密码，公钥固定在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。请加密备份私钥，切勿提交到仓库。更换密钥会导致旧客户端无法验证新签名。手动试打包不读取签名密钥。仅发布任务需要内置 `GITHUB_TOKEN` 的 `contents: write` 权限。建议限制版本标签的创建和修改权限。已发布的版本请使用新标签迭代。
+
+**系统签名**　默认使用 macOS 临时签名（ad hoc），未做 Apple 公证，Windows 安装包没有 Authenticode 签名。系统可能提示无法验证发布者。校验下载文件时，将全部发布附件放入同一目录后，在 macOS 运行 `shasum -a 256 -c SHA256SUMS.txt`。在 Windows PowerShell 可用 `Get-FileHash .\Kashton-*.exe -Algorithm SHA256` 对照校验值。
 
 ## 控制接口与页面入口
 

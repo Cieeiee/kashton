@@ -5,27 +5,19 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
-import { onMounted, ref } from "vue";
+import { computed, onMounted } from "vue";
 import { RouterView, useRoute } from "vue-router";
-import { getVersion } from "@tauri-apps/api/app";
-import { isTauri } from "@tauri-apps/api/core";
 import { Power, Info } from "@lucide/vue";
 import AppSidebar from "@/components/AppSidebar.vue";
 import { useClientStore } from "@/stores/client";
+import { useUpdatesStore } from "@/stores/updates";
 
 const client = useClientStore();
 const route = useRoute();
 const powerLabel = () => (client.running ? "Stop" : "Start") + (client.desktop ? " core" : " demo");
-const runtime = ref(isTauri() ? "Desktop" : "Preview");
-onMounted(async () => {
-  if (isTauri()) {
-    try {
-      runtime.value = `v${await getVersion()}`;
-    } catch {
-      runtime.value = "Unknown version";
-    }
-  }
-});
+const updates = useUpdatesStore();
+const runtime = computed(() => !client.desktop ? "Preview" : updates.current ? "v" + updates.current : "Desktop");
+onMounted(updates.start);
 </script>
 
 <template>
@@ -81,6 +73,12 @@ onMounted(async () => {
       </header>
       <Separator />
       <div class="grid min-w-0 grid-cols-1 gap-4 p-4 lg:p-6">
+        <Alert v-if="updates.available && route.query.tab !== 'updates'">
+          <AlertDescription>
+            Kashton v{{ updates.release?.version }} {{ updates.ready ? "is ready to install." : "is available." }}
+            <Button as-child variant="link"><RouterLink to="/settings?tab=updates">View update</RouterLink></Button>
+          </AlertDescription>
+        </Alert>
         <Alert v-if="client.recovery.pending" variant="destructive">
           <AlertDescription>Network recovery is incomplete. Open Settings → Network repair to retry.</AlertDescription>
         </Alert>

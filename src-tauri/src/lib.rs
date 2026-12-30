@@ -1,5 +1,6 @@
 mod desktop;
 mod tray;
+mod updates;
 use desktop::{Desktop, desktop_settings};
 use mihomo_runtime::{Action, Api, Runtime};
 use std::sync::{Arc, Mutex, atomic::Ordering};
@@ -149,6 +150,8 @@ pub fn run() {
                 .arg("--autostart")
                 .build(),
         )
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .manage(Core::default())
         .manage(Desktop::default())
         .setup(|app| {
@@ -170,7 +173,11 @@ pub fn run() {
             mihomo,
             test_node,
             controller,
-            desktop_settings
+            desktop_settings,
+            updates::update_access,
+            updates::check_app_update,
+            updates::download_app_update,
+            updates::install_app_update
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Kashton")
